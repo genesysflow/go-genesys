@@ -1,5 +1,11 @@
 // Package models contains the example application's database models.
+//
+// tables_gen.go names each model's columns and relations - models.Posts.Slug,
+// models.Posts.Author - for queries to use instead of strings. Regenerate it
+// after changing a model; tests/models_test.go fails while it is stale.
 package models
+
+//go:generate go run github.com/genesysflow/go-genesys/cmd/genesys models .
 
 import (
 	"github.com/genesysflow/go-genesys/database"

@@ -49,6 +49,7 @@ type Manager struct {
 
 	// Helper wiring, set by the service providers.
 	urls       URLGenerator
+	routes     RouteResolver
 	baseURL    string
 	config     ConfigResolver
 	translator TranslatorFunc

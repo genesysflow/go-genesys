@@ -63,7 +63,7 @@ func TestStoreSendsAValidationFailureBackToTheForm(t *testing.T) {
 
 	body := h.visit(t, "/drafts/new").AssertOK().BodyString()
 
-	// The custom message from Messages(), not the default wording.
+	// The rule's own message, not the default wording.
 	assert.Contains(t, body, "Write at least a couple of sentences.")
 
 	// The old input is back in the form.

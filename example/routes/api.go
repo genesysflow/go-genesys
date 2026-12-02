@@ -4,25 +4,55 @@ import (
 	"context"
 	"strconv"
 
+	"github.com/genesysflow/go-genesys/auth"
+	"github.com/genesysflow/go-genesys/example/app/http/blog"
+	"github.com/genesysflow/go-genesys/example/app/models"
 	exampledb "github.com/genesysflow/go-genesys/example/database/db"
 	"github.com/genesysflow/go-genesys/facades/db"
 	"github.com/genesysflow/go-genesys/http"
 	"github.com/genesysflow/go-genesys/validation"
 )
 
-// API registers API routes.
+// API registers the JSON API. It is mounted under /api and runs the api
+// middleware group, which answers cross-origin requests; it carries no
+// session, so it needs no CSRF protection either.
 func API(r *http.Router) {
-	// API v1 routes
-	r.Group("/api/v1", func(api *http.Router) {
-		// Users CRUD using SQLC-generated queries
-		api.GET("/users", listUsers).Name("api.users.index")
-		api.POST("/users", createUser).Name("api.users.store")
-		api.GET("/users/:id", getUser).Name("api.users.show")
-		api.DELETE("/users/:id", deleteUser).Name("api.users.destroy")
+	// v1: users through SQLC-generated queries.
+	r.Prefix("/v1").Name("api.").Group(func(r *http.Router) {
+		r.Get("/users", listUsers).Name("users.index")
+		r.Post("/users", createUser).Name("users.store")
+		r.Get("/users/{id}", getUser).Name("users.show")
+		r.Delete("/users/{id}", deleteUser).Name("users.destroy")
 
-		// Example validation route
-		api.POST("/validate", validateExample).Name("api.validate")
+		r.Post("/validate", validateExample).Name("validate")
 	})
+
+	// v2: the same users through the ORM, with form requests,
+	// pagination, route-model binding and caching.
+	r.Prefix("/v2").Name("api.v2.").Group(func(r *http.Router) {
+		r.Get("/users", listUsersORM).Name("users.index")
+		r.Post("/users", createUserORM).Name("users.store")
+		r.Get("/users/{user}", showUserORM).Name("users.show")
+		r.Delete("/users/{user}", deleteUserORM).Name("users.destroy")
+		r.Get("/stats", statsORM).Name("stats")
+	})
+
+	// The blog, authenticated with the personal access tokens issued at
+	// /api-tokens rather than a session. Each write also needs the token
+	// to carry the ability for it.
+	s := resolveServices(r.App())
+	posts := &blog.API{Tokens: s.tokens}
+	tokenGuard := auth.NewPersonalAccessTokenGuard("api", s.tokens, auth.NewORMUserProvider[models.User]())
+
+	r.Prefix("/blog").
+		Name("api.").
+		Middleware(auth.Middleware(tokenGuard)).
+		Group(func(r *http.Router) {
+			r.Get("/posts", posts.Index).Name("posts.index")
+			r.Get("/posts/{post}", posts.Show).Name("posts.show")
+			r.Post("/posts", posts.Store, auth.RequireAbility("posts:write")).Name("posts.store")
+			r.Get("/me", posts.Me, auth.RequireAbility("profile:read")).Name("me")
+		})
 }
 
 // listUsers handles GET /api/v1/users

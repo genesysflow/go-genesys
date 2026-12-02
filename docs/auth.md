@@ -90,6 +90,26 @@ id := authfacade.ID(ctx)
 if authfacade.Check(ctx) { ... }
 ```
 
+### Guards that find their own services
+
+`auth.Middleware` and friends take the guard and the gate as arguments,
+so a route file has to resolve them first. The typed forms resolve them
+from the application on the first request - per application, so tests
+that boot several each get their own:
+
+```go
+r.Middleware(auth.Authenticated(auth.Options{RedirectTo: "/login"})).Group(func(r *http.Router) {
+    r.Get("/drafts", posts.Drafts)
+})
+r.Get("/login", login.Show, auth.Guest("/drafts"))
+
+// Every request: who is reading, and the gate for ctx.Can.
+m.Append(auth.ResolveUsers(), auth.ShareGate())
+```
+
+`Authenticated` takes `auth.Options{Guard: "api"}` for a named guard. A
+guard that does not exist is a 500 naming it, not an open route.
+
 ## Retrieving the authenticated user
 
 The guard stashes the user on the context, and there are four ways to
@@ -368,9 +388,36 @@ parameter (a missing one is a 404, a denial a 403):
 router.PUT("/posts/:post", UpdatePost).
     Middleware(auth.Can[models.Post](gate, "update", "post"))
 
-router.POST("/posts", StorePost).
+router.Post("/posts", StorePost).
     Middleware(auth.CanAny[models.Post](gate, "create"))
 ```
+
+### Abilities named by their policy method
+
+The ability strings above - `"update"`, `"create"` - are derived from the
+policy's method names, so a typo compiles and then denies everyone. The
+typed forms name the ability by the method itself:
+
+```go
+r.Put("/posts/{post}", posts.Update, auth.Authorize((*policies.PostPolicy).Update, "post"))
+r.Get("/posts/{post}/edit", posts.Edit, auth.Authorize((*policies.PostPolicy).Update, "post", "slug"))
+r.Post("/posts", posts.Store, auth.AuthorizeAny((*policies.PostPolicy).Create))
+
+// In a handler:
+if err := auth.Ensure(ctx, (*policies.PostPolicy).View, post); err != nil {
+    return err // 403
+}
+if auth.Allows(ctx, (*policies.PostPolicy).Delete, post) { ... }
+if auth.AllowsAny(ctx, (*policies.PostPolicy).Create) { ... }
+```
+
+The model type comes from the method's signature, the gate from the
+application, and Before hooks still answer first. Mistakes that used to
+look like an ordinary 403 are reported as 500s naming the problem: a
+policy that is not the one registered for the model, a method the gate
+does not know, or a route without the `{post}` parameter the guard binds.
+Passing a closure instead of a method panics where the route is
+declared, since there is no method name to derive the ability from.
 
 ## API tokens
 

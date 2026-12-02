@@ -10,7 +10,6 @@ import (
 	"github.com/genesysflow/go-genesys/example/app/models"
 	"github.com/genesysflow/go-genesys/mail"
 	"github.com/genesysflow/go-genesys/notifications"
-	"github.com/genesysflow/go-genesys/queue"
 )
 
 // PublishPost publishes a post and notifies its author. It runs on a
@@ -19,9 +18,6 @@ import (
 type PublishPost struct {
 	PostID int64 `json:"post_id"`
 }
-
-// JobName is the name the payload is registered under.
-func (j *PublishPost) JobName() string { return "posts.publish" }
 
 // Tries bounds the retries: a post that cannot be published after three
 // attempts needs a person, not a fourth attempt.
@@ -69,13 +65,6 @@ func (j *PublishPost) Handle() error {
 		author,
 		&PostPublishedNotification{PostTitle: post.Title, PostSlug: post.Slug},
 	)
-}
-
-// Register makes the jobs resolvable by workers. A worker that pops a
-// payload it cannot name cannot run it, so this is called at boot.
-func Register() {
-	queue.Register[PublishPost]()
-	queue.Register[WeeklyDigest]()
 }
 
 // PostPublishedNotification tells an author their post is live. It goes

@@ -5,12 +5,12 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// {{.Name}}Command creates the {{.LowerName}} command. Register it via the
-// ConsoleServiceProvider's Commands callback:
+// {{.Name}}Command creates the {{.LowerName}} command. Register it in
+// bootstrap/app.go:
 //
-//	Commands: func(root *cobra.Command) {
+//	WithCobra(func(app contracts.Application, root *cobra.Command) {
 //	    root.AddCommand(console.{{.Name}}Command(app))
-//	}
+//	})
 func {{.Name}}Command(app contracts.Application) *cobra.Command {
 	return &cobra.Command{
 		Use:   "{{.LowerName}}",

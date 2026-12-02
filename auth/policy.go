@@ -18,6 +18,10 @@ type policyMethod struct {
 // policy holds the abilities resolved from a policy value.
 type policy struct {
 	abilities map[string]policyMethod
+
+	// valueType is the registered policy's type, so typed checks can
+	// confirm the policy they name is the one the model uses.
+	valueType reflect.Type
 }
 
 // RegisterPolicy binds a policy to a model type, Laravel's
@@ -64,7 +68,7 @@ func resolvePolicy(value any) (*policy, error) {
 	valueOf := reflect.ValueOf(value)
 	typeOf := valueOf.Type()
 
-	resolved := &policy{abilities: make(map[string]policyMethod)}
+	resolved := &policy{abilities: make(map[string]policyMethod), valueType: typeOf}
 
 	for i := 0; i < typeOf.NumMethod(); i++ {
 		method := typeOf.Method(i)

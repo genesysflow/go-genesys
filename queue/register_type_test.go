@@ -1,0 +1,50 @@
+package queue
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+type typedListJob struct {
+	PostID int64 `json:"post_id"`
+}
+
+func (j *typedListJob) Handle() error { return nil }
+
+type pinnedTypedJob struct{}
+
+func (j *pinnedTypedJob) Handle() error   { return nil }
+func (j *pinnedTypedJob) JobName() string { return "pinned.typed" }
+
+func TestRegisterJobTypeRoundTripsAPayload(t *testing.T) {
+	RegisterJobType(&typedListJob{})
+
+	name, body, err := marshalJob(&typedListJob{PostID: 42})
+	require.NoError(t, err)
+	assert.Equal(t, "github.com/genesysflow/go-genesys/queue.typedListJob", name,
+		"an unpinned job is stored under its type's name")
+
+	job, gotName, err := unmarshalJob(body)
+	require.NoError(t, err)
+	assert.Equal(t, name, gotName)
+	require.IsType(t, &typedListJob{}, job)
+	assert.Equal(t, int64(42), job.(*typedListJob).PostID)
+}
+
+func TestRegisterJobTypeKeepsAPinnedName(t *testing.T) {
+	RegisterJobType(&pinnedTypedJob{})
+
+	name, _, err := marshalJob(&pinnedTypedJob{})
+	require.NoError(t, err)
+	assert.Equal(t, "pinned.typed", name)
+
+	job, err := makeJob("pinned.typed", []byte(`{}`))
+	require.NoError(t, err)
+	assert.IsType(t, &pinnedTypedJob{}, job)
+}
+
+func TestRegisterJobTypeRefusesNil(t *testing.T) {
+	assert.Panics(t, func() { RegisterJobType(nil) })
+}

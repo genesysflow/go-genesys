@@ -1,22 +1,44 @@
 # Routing
 
+## Route files
+
+Routes live in `routes/web.go` and `routes/api.go`, and
+`bootstrap/app.go` says which is which:
+
+```go
+genesys.Configure().
+    WithRouting(func(routing *genesys.Routing) {
+        routing.Web(routes.Web).   // the web middleware group
+            API(routes.API).       // the api group, mounted under /api
+            Health("/up")          // 200 {"status":"ok"} for load balancers
+    })
+```
+
+A route declared as `/posts` in `routes/api.go` answers at `/api/posts`.
+`APIPrefix("/v2")` mounts the API elsewhere, and `Then(fn)` registers
+routes on the bare router, outside both groups - a fallback, say.
+
 ## Basics
 
 ```go
-router.GET("/", HomeController)
-router.POST("/users", StoreUser)
-router.PUT("/users/:id", UpdateUser)
+router.Get("/", HomeController)
+router.Post("/users", StoreUser)
+router.Put("/users/{id}", UpdateUser)
+router.Delete("/users/{id}", DestroyUser)
 router.Any("/ping", Pong)
 router.Match([]string{"GET", "POST"}, "/either", Handler)
 ```
 
-Route parameters use `:name` and are read with `ctx.Param("name")` /
-`ctx.ParamInt("name")`.
+Route parameters are written Laravel's way, `{name}` (optional:
+`{name?}`), or Fiber's, `:name`; both register the same route. They are
+read with `ctx.Param("name")` / `ctx.ParamInt("name")`.
+
+The upper-case `GET`, `POST`, ... methods remain, and do the same.
 
 ## Named routes and URL generation
 
 ```go
-router.GET("/users/:id", ShowUser).Name("users.show")
+router.Get("/users/{id}", ShowUser).Name("users.show")
 
 url := router.URL("users.show", map[string]any{"id": 42}) // /users/42
 
@@ -24,14 +46,55 @@ url := router.URL("users.show", map[string]any{"id": 42}) // /users/42
 route.URL("users.show", map[string]any{"id": 42})
 ```
 
+`URL` returns `""` for a name it does not know. `URLFor` says why
+instead - the route is not defined, or which required parameters are
+missing - and is what `ctx.RedirectToRoute` and the template helper use:
+
+```go
+url, err := router.URLFor("posts.show", map[string]any{"post": post.Slug})
+```
+
+### Route names in templates
+
+`{{route "posts.show" (dict "post" .post.Slug)}}` fails the render when
+the name is unknown or a parameter is missing, rather than writing an
+empty `href`. Applications built with `genesys.Configure` go further:
+once the routes are registered, every literal name a template passes to
+`route` is checked against them, and the application refuses to start
+if any is missing:
+
+```
+routes: view: templates link to routes that do not exist:
+  posts.create: route "posts.draft" is not defined
+```
+
+`genesys vet` makes the same check of route names in Go code
+(`RedirectToRoute`, `URLFor`); see [Console](console.md#genesys-vet).
+
 ## Groups
+
+Chain the attributes a group shares - URI prefix, name prefix,
+middleware - then `Group`:
+
+```go
+router.Prefix("/admin").Name("admin.").Middleware(adminOnly).Group(func(r *http.Router) {
+    r.Get("/dashboard", Dashboard).Name("dashboard") // /admin/dashboard, admin.dashboard
+
+    r.Prefix("/reports").Name("reports.").Group(func(r *http.Router) {
+        r.Get("/", ListReports).Name("index") // /admin/reports, admin.reports.index
+    })
+})
+
+// Any one attribute starts a group on its own.
+router.Middleware(authenticated).Group(func(r *http.Router) { ... })
+```
+
+Groups nest, and everything accumulates: a nested group's routes run the
+outer group's middleware first. The older form still works:
 
 ```go
 router.Group("/admin", func(r *http.Router) {
-    r.GET("/dashboard", Dashboard)
-    r.Group("/reports", func(rr *http.Router) {
-        rr.GET("/", ListReports) // /admin/reports
-    })
+    r.Get("/dashboard", Dashboard)
 }, adminMiddleware)
 ```
 
@@ -60,7 +123,7 @@ router.Fallback(func(ctx *http.Context) error {
 ## Route model binding
 
 ```go
-router.GET("/users/:user", func(ctx *http.Context) error {
+router.Get("/users/{user}", func(ctx *http.Context) error {
     user, err := http.BindModel[models.User](ctx, "user") // 404 when missing
     if err != nil {
         return err
@@ -116,13 +179,13 @@ routes on the same path:
 
 ```go
 router.Domain("{account}.example.com", func(r *http.Router) {
-    r.GET("/dashboard", func(ctx *http.Context) error {
+    r.Get("/dashboard", func(ctx *http.Context) error {
         account := http.DomainParam(ctx, "account")
         return ctx.String("Hello, " + account)
     })
 })
 
-router.GET("/dashboard", apexDashboard) // example.com keeps working
+router.Get("/dashboard", apexDashboard) // example.com keeps working
 ```
 
 ## Request helpers

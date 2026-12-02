@@ -68,6 +68,57 @@ return ctx.Back("/users/create").
     Send()
 ```
 
+## Typed rules
+
+Rules can also be values instead of strings: each field named by
+pointer, each rule a function, so a renamed field or a misspelt rule is a
+compile error. Return `validation.Rules` from `Rules()`:
+
+```go
+import (
+    "github.com/genesysflow/go-genesys/validation"
+    "github.com/genesysflow/go-genesys/validation/rule"
+)
+
+type StorePostRequest struct {
+    Title string `json:"title" form:"title"`
+    Slug  string `json:"slug" form:"slug"`
+    Body  string `json:"body" form:"body"`
+}
+
+func (r *StorePostRequest) Rules() validation.Rules {
+    return validation.Rules{
+        validation.Field(&r.Title, rule.Required().Message("Give the post a title."), rule.Between(3, 120)),
+        validation.Field(&r.Slug, rule.Required(), rule.Max(140), rule.Unique(models.Posts, models.Posts.Slug)),
+        validation.Field(&r.Body, rule.Required(), rule.Min(20)).As("post body"),
+    }
+}
+```
+
+Each rule is the tag it replaces - `rule.Max(140)` is `max=140` - so the
+messages, translations and 422 body are exactly what the tags would
+produce. Errors are filed under the field's json (or form) name.
+`.Message(...)` replaces a rule's message for that field and `.As(...)`
+renames the field in messages, in place of `Messages()` and
+`Attributes()`.
+
+Values known only at run time are escaped, so they cannot be read as
+part of the rule: `rule.Unique(models.Posts, models.Posts.Slug).Ignore(current, models.Posts.Slug)`
+works for a slug holding a dot or a comma. `rule.Unique` and
+`rule.Exists` take anything with a `TableName()` - a generated model
+descriptor ([Database](database.md#table-descriptors)) - and a column.
+
+Rules: `Required`, `Optional`, `Min`, `Max`, `Between`, `Size`,
+`GreaterThan`, `AtLeast`, `LessThan`, `AtMost`, `Email`, `URL`, `UUID`,
+`Alpha`, `AlphaNum`, `Numeric`, `Boolean`, `In`, `Prohibited`, `Unique`,
+`Exists`, and `Custom(name, param)` for a rule registered with
+`RegisterValidation`. Password confirmation compares a field with its
+sibling, which only the struct tag can see: keep `validate:"confirmed"`
+for it.
+
+Declare `Rules` on the pointer receiver. On a value receiver `&r.Title`
+points into a copy, and validation panics saying so.
+
 ## Form request lifecycle
 
 A request type may implement any of these to take part in the lifecycle.

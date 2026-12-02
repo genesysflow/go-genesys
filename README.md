@@ -10,12 +10,13 @@ A Laravel-inspired web framework for Go, providing elegant syntax and powerful f
 - **ORM**: Generics-based model layer — `database.Find[User](1)`, typed queries, transactions (`WithinTransaction` with scoped helpers), automatic timestamps, pagination (offset + cursor), relationships with batched eager loading (`With("Posts.Tags")`), existence queries (`WhereHas`/`DoesntHave`), pivot writes (`Attach`/`Detach`/`Sync`/`Toggle`), `CreateFor`/`Associate`, `FirstOrCreate`/`UpdateOrCreate`, soft deletes, lifecycle hooks/observers, dirty tracking with partial updates, and delete-safe `Chunk`/`Each`
 - **Route Model Binding**: `http.BindModel[User](ctx, "user")` with automatic 404s
 - **Request Context**: `ctx.User()` and the typed `http.UserAs[User](ctx)`, `ctx.Session()`, `ctx.Old()`, `ctx.Errors()`, `ctx.RouteIs("users.*")`, and fluent redirects (`ctx.Back().WithErrors(err).WithInput().Send()`)
-- **Form Requests**: `http.ValidateRequest[T](ctx)` with a full lifecycle (`PrepareForValidation`, `Authorize`, `Rules`, `Messages`, `Attributes`, `AfterValidation`); Laravel-shaped 422 responses for API clients, redirect-back-with-errors-and-old-input for browsers
+- **Form Requests**: `http.ValidateRequest[T](ctx)` with a full lifecycle (`PrepareForValidation`, `Authorize`, `Rules`, `Messages`, `Attributes`, `AfterValidation`); Laravel-shaped 422 responses for API clients, redirect-back-with-errors-and-old-input for browsers; typed rules - `validation.Field(&r.Title, rule.Required(), rule.Max(120))` - checked by the compiler
 - **Migrations & Schema Builder**: Programmatic schema with foreign keys, indexes, rollback/reset/fresh; PostgreSQL, MySQL/MariaDB, and SQLite drivers
 - **Seeders & Factories**: `db:seed`, `database.NewFactory[T]`
 - **Views**: `html/template`-based view layer with layouts, partials, components with slots (`{{component "alert" (dict ...)}}`), view composers, request helpers (`route`, `url`, `asset`, `csrf_field`, `method_field`, `trans`, `config`), and an auto-shared `errors`/`old`/`user` bag for `ctx.View("users.index", data)`
 - **Authentication**: Session and token guards, ORM user provider, login/logout/attempt, remember-me cookies, password reset broker, and signed email verification
 - **Authorization**: Gate with `Define/Allows/Authorize`, before-hooks, and policy structs bound to model types (`auth.RegisterPolicy[Post]`), plus `ctx.Authorize`, `can` route middleware and API tokens (Sanctum-shaped personal access tokens with abilities, expiry and revocation)
+- **Mistakes flagged early**: route guards name policy methods (`auth.Authorize((*PostPolicy).Update, "post")`); generated table descriptors (`models.Posts.Slug`, `models.Posts.Author`) replace column and relation strings; typed config sections stop the boot when a value is missing; template route names are checked at boot; and `genesys vet` checks the names that remain strings
 - **Sessions**: Memory, file, database, and Redis drivers; flash data and old input
 - **Cache**: Memory, file, and Redis stores with `Remember`, `Increment`, `Add`, `Pull`, atomic locks (`cache.NewLock`), and a cache-backed `Throttle` rate limiter
 - **Queue**: Sync, memory, database, and Redis drivers; named queues with priority draining (`--queue=high,default`); workers with retries/backoff, failed-job management, job middleware (`WithoutOverlapping`, unique dispatch), chaining (`queue.Chain`), and batches with `Then/Catch/Finally` plus a cross-process `job_batches` repository
@@ -48,28 +49,57 @@ go get github.com/genesysflow/go-genesys
 
 ## Quick Start
 
+```bash
+go install github.com/genesysflow/go-genesys/cmd/genesys@latest
+genesys new myapp && cd myapp
+go mod tidy && go run . key:generate
+go run . serve
+```
+
+An application is configured in one place, `bootstrap/app.go`, the way
+Laravel 11 configures one in `bootstrap/app.php`:
+
 ```go
-package main
+// bootstrap/app.go
+func App(basePath ...string) *foundation.Application {
+    return genesys.Configure(basePath...).
+        WithProviders(&providers.AppServiceProvider{}).
+        WithAuth(auth.NewORMUserProvider[models.User]()).
+        WithRouting(func(routing *genesys.Routing) {
+            routing.Web(routes.Web).  // sessions, CSRF
+                API(routes.API).      // mounted under /api, CORS
+                Health("/up")
+        }).
+        WithMiddleware(func(middleware *genesys.Middleware) {
+            middleware.ValidateCSRFTokens()
+        }).
+        WithMigrations(&m.CreateUsersTable{}).
+        Create()
+}
 
-import (
-    "github.com/genesysflow/go-genesys/container"
-    "github.com/genesysflow/go-genesys/foundation"
-    "github.com/genesysflow/go-genesys/http"
-    "github.com/genesysflow/go-genesys/providers"
-)
-
+// main.go
 func main() {
-    app := foundation.New()
-
-    app.Register(&providers.AppServiceProvider{})
-    app.Register(&providers.RouteServiceProvider{})
-
-    app.Boot()
-
-    kernel := container.MustResolve[*http.Kernel](app, "http.kernel")
-    kernel.Run(":3000")
+    genesys.Run(bootstrap.App())
 }
 ```
+
+```go
+// routes/web.go
+func Web(r *http.Router) {
+    r.Get("/", pages.Home).Name("home")
+    r.Get("/posts/{post}", posts.Show).Name("posts.show")
+
+    r.Prefix("/admin").Name("admin.").Middleware(authenticated).Group(func(r *http.Router) {
+        r.Get("/", admin.Dashboard).Name("dashboard") // admin.dashboard
+    })
+}
+```
+
+`Create` registers the framework's service providers - logging,
+database, cache, queue, mail, views and the rest - and your own; pass a
+configured framework provider to `WithProviders` to replace its default.
+The builder is sugar over providers: registering them by hand with
+`foundation.New()` and `app.Register(...)` still works.
 
 See [`example/`](example/README.md) for a complete application - a small
 blog with authentication, policies, form requests, a queued job, a token
@@ -157,11 +187,11 @@ users, err := userFactory.Create(10)
 ### Routing
 
 ```go
-router.GET("/users/:user", ShowUser).Name("users.show")
+router.Get("/users/{user}", ShowUser).Name("users.show")
 
-router.Group("/admin", func(r *http.Router) {
-    r.GET("/dashboard", Dashboard)
-}, kernel.MiddlewareGroup("web")...)
+router.Prefix("/admin").Name("admin.").Middleware(adminOnly).Group(func(r *http.Router) {
+    r.Get("/dashboard", Dashboard).Name("dashboard") // admin.dashboard
+})
 
 router.Redirect("/old", "/new", 301)
 router.Fallback(CustomNotFound)

@@ -17,7 +17,7 @@ const editorEmail = "editor@example.com"
 func SeedBlog() error {
 	// The seeder is expected to be run more than once, so the fixed
 	// editor is looked up before it is created.
-	editor, err := database.FirstWhere[models.User]("email", editorEmail)
+	editor, err := database.FirstWhere[models.User](models.Users.Email, editorEmail)
 	if err != nil && !errors.Is(err, database.ErrNotFound) {
 		return fmt.Errorf("looking for the editor: %w", err)
 	}
@@ -73,7 +73,7 @@ func SeedBlog() error {
 	}
 
 	// One attachment, so the polymorphic inverse has something to resolve.
-	firstPost, err := database.Query[models.Post]().OrderBy("id").First()
+	firstPost, err := models.Posts.Query().OrderBy(models.Posts.ID).First()
 	if err != nil && !errors.Is(err, database.ErrNotFound) {
 		return fmt.Errorf("reading the first post: %w", err)
 	}

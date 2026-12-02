@@ -5,6 +5,100 @@ All notable changes to Go-Genesys are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`genesys.Configure()`, a Laravel 11-style application builder.** A
+  new root package configures the whole application in one chain, the
+  way `bootstrap/app.php` does, and laravel-rust's
+  `Application::configure()`:
+  `genesys.Configure(basePath).WithProviders(...).WithAuth(users)
+  .WithRouting(...).WithMiddleware(...).WithMigrations(...).Create()`,
+  with `main` reduced to `genesys.Run(bootstrap.App())`. `Create`
+  registers the framework's providers (a configured one passed to
+  `WithProviders` replaces its default), then the application's, and
+  binds routes, middleware and server settings where `serve` and the
+  test helpers already look, so existing harnesses keep working.
+- **Web and api route groups.** `WithRouting` takes `Web(routes.Web)`
+  and `API(routes.API)`: web routes run the web middleware group, API
+  routes run the api group (CORS by default) mounted under `/api`
+  (`APIPrefix` moves it). `Health("/up")` adds Laravel's health route and
+  `Then` registers routes on the bare router.
+- **`WithMiddleware`** shapes the global stack (`Append`, `Prepend`,
+  `Use`) and the groups (`Web`, `API`), registers pre-routing handlers
+  (`PreRouting(middleware.MethodOverride())`), and turns on CSRF
+  protection for the web group with `ValidateCSRFTokens(except...)`,
+  keyed from `APP_KEY`.
+- **Laravel-style route registration.** `r.Get`, `r.Post`, `r.Put`,
+  `r.Patch`, `r.Delete`, `r.Options` and `r.Head`; `{param}` and
+  `{param?}` placeholders alongside `:param`; and fluent groups -
+  `r.Prefix("/admin").Name("admin.").Middleware(auth).Group(fn)` - whose
+  name prefix applies to every route named inside. The upper-case
+  `GET`/`POST`/... and `Group(prefix, fn, middleware...)` are unchanged.
+- **Route guards that name policy methods, not strings.**
+  `auth.Authorize((*policies.PostPolicy).Update, "post")` guards a route
+  with the policy method itself - a misspelt ability does not compile -
+  and resolves the gate from the application. `AuthorizeAny`, and
+  `Allows`, `AllowsAny` and `Ensure` for handlers, work the same way.
+  `auth.Authenticated`, `auth.Guest`, `auth.ResolveUsers` and
+  `auth.ShareGate` find the guard and gate themselves. A policy that is
+  not the model's, an unknown guard, or a route missing the parameter the
+  guard binds is a 500 naming the mistake rather than a 403 or 404.
+- **Template route names are checked at boot.** With `genesys.Configure`,
+  every literal name a template passes to `route` is checked against the
+  registered routes, and the application refuses to start, listing each
+  missing one. `Router.URLFor` returns why a URL cannot be built;
+  `view.Names` lists views without loading them.
+- **Typed configuration.** `config.Section[T](cfg, "app")` reads a
+  section into a struct (`config:"url,required"`, `default:"30s"`,
+  `env:"APP_URL"` tags), converting the strings `${VAR}` produces and
+  reporting every missing or malformed value at once.
+  `WithConfig(config.Bind[settings.App]("app"))` binds it in the
+  container and stops the boot when it does not fit.
+- **Typed validation rules.** `validation.Field(&r.Title, rule.Required(),
+  rule.Between(3, 120))` names fields by pointer and rules by function;
+  a form request returns them as `Rules() validation.Rules`. They compile
+  to the validator's own tags, so messages and the 422 body are
+  unchanged, and `rule.Unique(models.Posts, models.Posts.Slug).Ignore(v)`
+  escapes the ignored value, which a rule string could not.
+- **Table descriptors.** `genesys models` generates `tables_gen.go` beside
+  the models: `models.Posts.Query().Where(models.Posts.Slug, s).With(models.Posts.Author)`,
+  with every column and relation a field the compiler checks.
+  `database.TableFor[T]` checks a model's `rel` and `db` tags when the
+  program starts. `--check` fails on a stale file; `make:model`
+  regenerates it.
+- **Jobs and listeners by type.** `WithJobs(&jobs.PublishPost{})`
+  registers queued jobs without a `JobName` (`queue.RegisterJobType`
+  outside the builder), and `WithEvents(func(d *events.Dispatcher) {
+  events.Listen(d, listeners.QueuePublishing) })` registers listeners in
+  one place.
+- **`genesys vet`** checks route, view, relation, column and config
+  names, and `auth.Authorize` route parameters, that are spelled as
+  strings, reporting only what it can prove. It adds
+  `golang.org/x/tools` as a dependency of the CLI (no runtime package
+  imports it).
+
+### Changed
+
+- **`genesys new` scaffolds onto the builder.** `bootstrap/app.go` is one
+  `genesys.Configure(...)` chain, `main.go` one line, and
+  `routes/routes.go` is gone: `routes/web.go` and `routes/api.go` are the
+  route files, and API routes are declared without the `/api` prefix.
+  `make:migration` still adds to the list after the
+  `// DO NOT DELETE: Add new migrations here` marker. Existing
+  applications need no change.
+- The example application moves onto the builder and the Laravel-style
+  routes; its URLs and route names are unchanged, and it gains `/up`.
+- **The template `route` helper fails the render for an unknown route**
+  or a missing parameter, where it rendered an empty string. A view
+  rendered without a router (a mail body in a worker) still gets an empty
+  link. `RedirectToRoute` now also refuses a route whose required
+  parameter was not given, naming it, where it redirected to a URL with
+  the `:param` placeholder left in; values are URL-escaped.
+- A panic in the routes callback is returned from `Boot` as an error
+  (`routes: ...`) rather than crashing the process.
+- The example application uses the typed guards, typed validation,
+  table descriptors and a typed `settings.App` section throughout.
+
 ## [1.5.0] - 2026-12-02
 
 ### Changed

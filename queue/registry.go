@@ -39,6 +39,31 @@ func Register[T any]() {
 	})
 }
 
+// RegisterJobType registers the type of a job value, for registering
+// several from a list - the application builder's WithJobs:
+//
+//	queue.RegisterJobType(&jobs.PublishPost{})
+//
+// A pointer registers its element type, so workers decode a payload into
+// a fresh *PublishPost.
+func RegisterJobType(job Job) {
+	if job == nil {
+		panic("queue: RegisterJobType needs a job value, as in &jobs.PublishPost{}")
+	}
+	t := reflect.TypeOf(job)
+	pointer := t.Kind() == reflect.Pointer
+	if pointer {
+		t = t.Elem()
+	}
+	RegisterJob(nameForJob(job), func() Job {
+		instance := reflect.New(t)
+		if pointer {
+			return instance.Interface().(Job)
+		}
+		return instance.Elem().Interface().(Job)
+	})
+}
+
 // nameForJob resolves the stable name for a job instance: JobName()
 // first, then a name given to RegisterJob, then the reflect-derived
 // package path.

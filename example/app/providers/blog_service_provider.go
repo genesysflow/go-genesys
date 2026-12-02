@@ -7,25 +7,19 @@ import (
 	"github.com/genesysflow/go-genesys/container"
 	"github.com/genesysflow/go-genesys/contracts"
 	"github.com/genesysflow/go-genesys/database"
-	"github.com/genesysflow/go-genesys/events"
-	"github.com/genesysflow/go-genesys/example/app/jobs"
 	"github.com/genesysflow/go-genesys/example/app/models"
 	"github.com/genesysflow/go-genesys/example/app/policies"
-	"github.com/genesysflow/go-genesys/queue"
 	"github.com/genesysflow/go-genesys/view"
 )
 
-// BlogServiceProvider wires the blog itself: its authorization policies,
-// the polymorphic type registry, the queued jobs and the event
-// listeners.
+// BlogServiceProvider wires the blog itself: its authorization policies
+// and the polymorphic type registry. (Its jobs and event listeners are
+// listed in bootstrap/app.go, with WithJobs and WithEvents.)
 type BlogServiceProvider struct{}
 
-// Register makes the jobs and morph types resolvable. Both are lookups
-// by name, so they have to exist before anything reads a payload or a
-// morph column.
+// Register makes the morph types resolvable. It is a lookup by name, so
+// it has to exist before anything reads a morph column.
 func (p *BlogServiceProvider) Register(app contracts.Application) error {
-	jobs.Register()
-
 	// Go cannot turn a stored type string back into a struct type, so
 	// every model a morphTo can point at is registered here.
 	database.RegisterMorph[models.Post]()
@@ -34,7 +28,7 @@ func (p *BlogServiceProvider) Register(app contracts.Application) error {
 	return nil
 }
 
-// Boot registers the policies, the listeners and the view helpers the
+// Boot registers the policies and the view helpers the
 // blog's pages need - all of which depend on services the framework
 // providers build, so none of them can be wired at Register time.
 func (p *BlogServiceProvider) Boot(app contracts.Application) error {
@@ -65,31 +59,6 @@ func (p *BlogServiceProvider) Boot(app contracts.Application) error {
 		}
 		allowed := true
 		return &allowed
-	})
-
-	dispatcher, err := container.Resolve[*events.Dispatcher](app)
-	if err != nil {
-		return nil
-	}
-
-	// When a post goes live, queue the follow-up work rather than doing
-	// it in the request that published it.
-	dispatcher.Listen("post.published", func(event events.Event) error {
-		published, ok := event.(interface{ PostIdentifier() int64 })
-		if !ok {
-			return nil
-		}
-
-		manager, err := container.Resolve[*queue.Manager](app)
-		if err != nil {
-			return nil
-		}
-		connection, err := manager.Connection()
-		if err != nil {
-			return err
-		}
-
-		return connection.Push(&jobs.PublishPost{PostID: published.PostIdentifier()})
 	})
 
 	return nil

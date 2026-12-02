@@ -1,28 +1,12 @@
-// Package main demonstrates Go-Genesys framework usage.
+// Package main is the example application's entry point: `go run .
+// serve`, `go run . migrate`, and the rest of the CLI.
 package main
 
 import (
-	"fmt"
-	"os"
-
-	"github.com/genesysflow/go-genesys/console"
-	"github.com/genesysflow/go-genesys/container"
+	"github.com/genesysflow/go-genesys"
 	"github.com/genesysflow/go-genesys/example/bootstrap"
 )
 
 func main() {
-	app := bootstrap.App()
-
-	if err := app.Boot(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-
-	// Example of using container.MustResolve to avoid manual type assertion
-	kernel := container.MustResolve[*console.Kernel](app, "console.kernel")
-
-	if err := kernel.Run(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
+	genesys.Run(bootstrap.App())
 }

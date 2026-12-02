@@ -60,14 +60,14 @@ func MakeAuthCommand(app contracts.Application) *cli.Command {
 
 			c.NewLine()
 			c.Info("Authentication scaffolding written.")
-			c.Line("Wire it up where you register routes:")
+			c.Line("Wire it up in routes/web.go:")
 			c.NewLine()
 			c.Line(`    controller := &auth.Controller{`)
 			c.Line(`        Guard: sessionGuard,`)
 			c.Line(`        Users: userProvider,`)
 			c.Line(`        Create: func(email, hashed string) (genesysauth.Authenticatable, error) { ... },`)
 			c.Line(`    }`)
-			c.Line(`    controller.Routes(router)`)
+			c.Line(`    controller.Routes(r)`)
 
 			return nil
 		},

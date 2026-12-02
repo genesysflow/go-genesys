@@ -35,7 +35,7 @@ func TestBlogStatsCommand(t *testing.T) {
 	h.published(t, author)
 	h.post(t, author)
 
-	out, err := h.run(t, appconsole.BlogStatsCommand(h.app), "--fresh")
+	out, err := h.run(t, appconsole.BlogStatsCommand(), "--fresh")
 	require.NoError(t, err)
 
 	assert.Contains(t, out, "Authors")
@@ -48,7 +48,7 @@ func TestBlogStatsCommand(t *testing.T) {
 func TestBlogStatsWarnsWhenTheBlogIsEmpty(t *testing.T) {
 	h := boot(t)
 
-	out, err := h.run(t, appconsole.BlogStatsCommand(h.app), "--fresh")
+	out, err := h.run(t, appconsole.BlogStatsCommand(), "--fresh")
 	require.NoError(t, err)
 	assert.Contains(t, out, "db:seed")
 }
@@ -59,11 +59,11 @@ func TestBlogStatsSinceOption(t *testing.T) {
 	h := boot(t)
 	h.published(t, h.author(t))
 
-	out, err := h.run(t, appconsole.BlogStatsCommand(h.app), "--since", "2999-01-01")
+	out, err := h.run(t, appconsole.BlogStatsCommand(), "--since", "2999-01-01")
 	require.NoError(t, err)
 	assert.Contains(t, out, "0.0%")
 
-	_, err = h.run(t, appconsole.BlogStatsCommand(h.app), "--since", "last tuesday")
+	_, err = h.run(t, appconsole.BlogStatsCommand(), "--since", "last tuesday")
 	assert.Error(t, err)
 }
 
@@ -91,7 +91,7 @@ func TestPruneStaleDraftsTask(t *testing.T) {
 func TestQueueWeeklyDigestTask(t *testing.T) {
 	h := boot(t)
 
-	require.NoError(t, tasks.QueueWeeklyDigest(h.app)())
+	require.NoError(t, tasks.QueueWeeklyDigest())
 
 	assert.Equal(t, int64(1), h.queued(t))
 }

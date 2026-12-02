@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"fmt"
 	"reflect"
 
 	"github.com/genesysflow/go-genesys/container"
@@ -71,12 +72,25 @@ func (p *RouteServiceProvider) Register(app contracts.Application) error {
 }
 
 // Boot bootstraps the routing services.
-func (p *RouteServiceProvider) Boot(app contracts.Application) error {
-	// Register routes if defined
-	if p.Routes != nil && p.kernel != nil {
-		p.Routes(p.kernel.Router())
+//
+// A route file that panics while registering - a check that found the
+// routes wired wrong, say - fails the boot with its message, rather than
+// taking the process down with a stack trace.
+func (p *RouteServiceProvider) Boot(app contracts.Application) (err error) {
+	if p.Routes == nil || p.kernel == nil {
+		return nil
 	}
 
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if asError, ok := recovered.(error); ok {
+				err = fmt.Errorf("routes: %w", asError)
+				return
+			}
+			err = fmt.Errorf("routes: %v", recovered)
+		}
+	}()
+	p.Routes(p.kernel.Router())
 	return nil
 }
 

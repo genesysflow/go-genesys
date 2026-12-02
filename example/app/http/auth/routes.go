@@ -16,19 +16,19 @@ func (c *Controller) Routes(router *http.Router) {
 	guest := genesysauth.GuestMiddleware(c.Guard, c.home())
 	limit := c.throttle()
 
-	router.GET("/login", c.ShowLogin, guest).Name("login")
-	router.POST("/login", c.Login, guest, limit)
+	router.Get("/login", c.ShowLogin, guest).Name("login")
+	router.Post("/login", c.Login, guest, limit)
 
-	router.GET("/register", c.ShowRegister, guest).Name("register")
-	router.POST("/register", c.Register, guest, limit)
+	router.Get("/register", c.ShowRegister, guest).Name("register")
+	router.Post("/register", c.Register, guest, limit)
 
-	router.POST("/logout", c.Logout).Name("logout")
+	router.Post("/logout", c.Logout).Name("logout")
 
-	router.GET("/forgot-password", c.ShowForgotPassword, guest).Name("password.request")
-	router.POST("/forgot-password", c.SendResetLink, guest, limit)
+	router.Get("/forgot-password", c.ShowForgotPassword, guest).Name("password.request")
+	router.Post("/forgot-password", c.SendResetLink, guest, limit)
 
-	router.GET("/reset-password", c.ShowResetPassword, guest).Name("password.reset")
-	router.POST("/reset-password", c.ResetPassword, guest, limit)
+	router.Get("/reset-password", c.ShowResetPassword, guest).Name("password.reset")
+	router.Post("/reset-password", c.ResetPassword, guest, limit)
 }
 
 // throttle rate-limits the endpoints that check a credential. An
