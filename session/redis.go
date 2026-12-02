@@ -91,13 +91,13 @@ func (s *RedisStorage) Reset() error {
 
 // ResetWithContext is Reset bounded by ctx.
 func (s *RedisStorage) ResetWithContext(ctx context.Context) error {
-	iter := s.client.Scan(ctx, 0, s.prefix+"*", 100).Iterator()
-	for iter.Next(ctx) {
-		if err := s.client.Del(ctx, iter.Val()).Err(); err != nil {
+	keys := s.client.Scan(ctx, 0, s.prefix+"*", 100).Iterator()
+	for key := range keys.Vals(ctx) {
+		if err := s.client.Del(ctx, key).Err(); err != nil {
 			return err
 		}
 	}
-	return iter.Err()
+	return keys.Err()
 }
 
 // Close closes the underlying client.

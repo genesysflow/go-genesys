@@ -182,13 +182,13 @@ func (s *RedisStore) ForgetIfEquals(key string, value string) (bool, error) {
 
 // Flush removes every key under this store's prefix (not the whole DB).
 func (s *RedisStore) Flush() error {
-	iter := s.client.Scan(s.ctx, 0, s.prefix+"*", 100).Iterator()
-	for iter.Next(s.ctx) {
-		if err := s.client.Del(s.ctx, iter.Val()).Err(); err != nil {
+	keys := s.client.Scan(s.ctx, 0, s.prefix+"*", 100).Iterator()
+	for key := range keys.Vals(s.ctx) {
+		if err := s.client.Del(s.ctx, key).Err(); err != nil {
 			return err
 		}
 	}
-	return iter.Err()
+	return keys.Err()
 }
 
 // Close closes the underlying client.
