@@ -5,6 +5,26 @@ All notable changes to Go-Genesys are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Dependencies move to their latest stable releases, among them Fiber
+  v3.7.0, gofiber/contrib websocket v1.3.1, fasthttp v1.81.0, go-redis
+  v9.24.1, modernc.org/sqlite v1.64.0, the AWS SDK and golang.org/x/*.
+  modernc.org/libc and modernc.org/memory stay on the versions
+  modernc.org/sqlite v1.64.0 is built against (v1.80.1 and v1.12.1), as
+  the sqlite driver requires. The minimum Go version is unchanged at 1.26.
+
+### Fixed
+
+- Sessions saved before the upgrade keep working. Fiber v3.7.0 stores a
+  session under `session:<id>` rather than the bare id, which would have
+  signed out every user on deploy. File, database, Redis and custom
+  session storages now fall back to the bare id when the new key is
+  missing, and only for an entry that decodes as a session. The next save
+  moves the session to the new key. Destroying or regenerating a session
+  also removes its old entry, so a logout cannot be undone through that
+  fallback.
+
 ## [1.4.0] - 2026-11-05
 
 ### Changed

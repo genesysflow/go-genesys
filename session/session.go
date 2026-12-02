@@ -154,7 +154,8 @@ func NewManager(config ...Config) *Manager {
 	// "memory" (and unknown drivers) use Fiber's in-memory default.
 
 	if fiberConfig.Storage != nil {
-		// A persistent store may still hold sessions written by Fiber v2.
+		// A persistent store may still hold sessions written by Fiber v2 or
+		// under the bare id that Fiber used before v3.7.0.
 		fiberConfig.Storage = &legacyPayloadStorage{Storage: fiberConfig.Storage}
 	}
 
