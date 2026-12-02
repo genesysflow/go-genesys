@@ -145,6 +145,17 @@ var Reports = 1`, "would be named Reports, which a declaration in models.go alre
 	}
 }
 
+// Two models whose descriptors would share a name would generate a file
+// that does not compile.
+func TestGenerateRefusesTwoDescriptorsOfOneName(t *testing.T) {
+	_, err := modelgen.Generate(modelsDir(t, map[string]string{"models.go": `package models
+import "github.com/genesysflow/go-genesys/database"
+type Axis struct{ database.Model }
+type Axe struct{ database.Model }`}))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "would both be named Axes")
+}
+
 // The models are read from source, so the descriptors can be regenerated
 // while the old ones name a field that no longer exists.
 func TestGenerateDoesNotNeedThePackageToCompile(t *testing.T) {

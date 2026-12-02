@@ -157,3 +157,15 @@ func TestSectionRequiresARequiredNestedSection(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "localhost", got.SMTP.Host)
 }
+
+func TestSectionReadsListsOfANamedStringType(t *testing.T) {
+	type region string
+	type settings struct {
+		Regions []region
+	}
+	for _, raw := range []any{"eu, us", []any{"eu", "us"}} {
+		got, err := config.Section[settings](loaded(map[string]any{"app": map[string]any{"regions": raw}}), "app")
+		require.NoError(t, err)
+		assert.Equal(t, []region{"eu", "us"}, got.Regions)
+	}
+}

@@ -201,6 +201,22 @@ func TestRouteHasParam(t *testing.T) {
 
 // URLFor fills every parameter in a segment, as URL always has, and
 // leaves a constraint out of the link.
+// A backslash makes a colon part of the path, not a parameter.
+func TestURLForKeepsEscapedCharacters(t *testing.T) {
+	router := NewRouter(&mockApplication{}, newTestApp())
+	h := func(*Context) error { return nil }
+	router.Get(`/clock\:now`, h).Name("clock")
+	router.Get(`/at/:time\:utc`, h).Name("at")
+
+	got, err := router.URLFor("clock")
+	require.NoError(t, err)
+	assert.Equal(t, "/clock:now", got)
+
+	got, err = router.URLFor("at", map[string]any{"time": "noon"})
+	require.NoError(t, err)
+	assert.Equal(t, "/at/noon:utc", got)
+}
+
 func TestURLForFillsEveryParameterInASegment(t *testing.T) {
 	router := NewRouter(&mockApplication{}, newTestApp())
 	h := func(*Context) error { return nil }

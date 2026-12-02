@@ -193,6 +193,28 @@ func TestAuthorizeAnyUsesTheModelThePolicyIsRegisteredFor(t *testing.T) {
 	assert.Equal(t, 200, status)
 }
 
+// One policy type registered for two models leaves an instance-less check
+// without a model to ask; it must say so rather than pick one by chance.
+func TestAuthorizeAnyRefusesAPolicyOfTwoModels(t *testing.T) {
+	actingAs := int64(1)
+	kernel := typedApp(t, &actingAs, func(gate *auth.Gate) {
+		require.NoError(t, auth.RegisterPolicy[User](gate, &CreatorPolicy{}))
+		require.NoError(t, auth.RegisterPolicy[Post](gate, &CreatorPolicy{}))
+	})
+
+	kernel.Router().Get("/new", func(ctx *genhttp.Context) error {
+		return ctx.String("new")
+	}, auth.AuthorizeAny((*CreatorPolicy).Create))
+
+	status, _ := get(t, kernel, "/new")
+	assert.Equal(t, 500, status)
+}
+
+// CreatorPolicy answers only an instance-less ability, so it fits any model.
+type CreatorPolicy struct{}
+
+func (p *CreatorPolicy) Create(actor auth.Authenticatable) bool { return actor != nil }
+
 func TestAllowsAndEnsureInAHandler(t *testing.T) {
 	actingAs := int64(1)
 	kernel := typedApp(t, &actingAs, registerUserPolicy(t))

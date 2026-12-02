@@ -240,6 +240,14 @@ func fillSegment(segment string, given map[string]any) (filled string, drop bool
 	var out strings.Builder
 	onlyOptional := true
 	for i := 0; i < len(segment); {
+		// A backslash escapes the next character - /clock\:now is the
+		// literal /clock:now - and the URL carries it without the escape.
+		if segment[i] == '\\' && i+1 < len(segment) {
+			out.WriteByte(segment[i+1])
+			onlyOptional = false
+			i += 2
+			continue
+		}
 		if segment[i] != ':' {
 			out.WriteByte(segment[i])
 			onlyOptional = false

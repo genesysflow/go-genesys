@@ -91,29 +91,30 @@ func (r *Routing) register(middleware *Middleware) func(*http.Router) {
 			})
 		}
 
+		var apiRoutes []*http.Route
 		if len(api) > 0 {
-			var apiRoutes []*http.Route
 			router.Prefix(apiPrefix).Middleware(apiStack...).Group(func(group *http.Router) {
 				for _, routes := range api {
 					routes(group)
 				}
 				apiRoutes = group.Routes()
 			})
+		}
 
-			// A browser asks before a cross-origin PUT or a request with
-			// an Authorization header, with an OPTIONS request no route
-			// declares. Group middleware only runs once a route matches,
-			// so without a route for it the preflight is answered 405 and
-			// the CORS policy never sees it. Each API path gets one, with
-			// or without a prefix; a path that declares its own OPTIONS
-			// keeps it.
-			if preflights {
-				router.Middleware(apiStack...).Group(func(group *http.Router) {
-					for _, path := range preflightPaths(apiRoutes) {
-						group.Options(path, func(ctx *http.Context) error { return ctx.NoContent() })
-					}
-				})
-			}
+		// A browser asks before a cross-origin PUT or a request with an
+		// Authorization header, with an OPTIONS request no route declares.
+		// Group middleware only runs once a route matches, so without a
+		// route for it the preflight is answered 405 and the CORS policy
+		// never sees it. Each API path gets one, with or without a prefix.
+		// The CORS policy answers a real preflight; any other OPTIONS
+		// request passes on to the routes after it - one Then declares
+		// for the path, or a fallback - as though this one were not there.
+		if preflights && len(apiRoutes) > 0 {
+			router.Middleware(apiStack...).Group(func(group *http.Router) {
+				for _, path := range preflightPaths(apiRoutes, router.Routes()) {
+					group.Options(path, func(ctx *http.Context) error { return ctx.FiberCtx().Next() })
+				}
+			})
 		}
 
 		for _, routes := range then {
@@ -129,11 +130,11 @@ func (r *Routing) register(middleware *Middleware) func(*http.Router) {
 	}
 }
 
-// preflightPaths lists, once each and in order, the paths among routes
-// that have no OPTIONS route of their own.
-func preflightPaths(routes []*http.Route) []string {
+// preflightPaths lists, once each and in order, the paths among the API
+// routes that no route on the router answers OPTIONS for.
+func preflightPaths(routes, all []*http.Route) []string {
 	answered := map[string]bool{}
-	for _, route := range routes {
+	for _, route := range all {
 		if route.GetMethod() == "OPTIONS" {
 			answered[route.GetPath()] = true
 		}

@@ -60,6 +60,7 @@ func Generate(dir string) ([]byte, error) {
 
 	var problems []error
 	var tables []table
+	claimed := map[string]string{} // descriptor name -> the model it describes
 	for _, name := range pkg.models {
 		t, err := pkg.describe(name)
 		if err != nil {
@@ -71,6 +72,12 @@ func Generate(dir string) ([]byte, error) {
 				dir, name, t.variable, existing))
 			continue
 		}
+		if other, taken := claimed[t.variable]; taken {
+			problems = append(problems, fmt.Errorf("%s: the descriptors for %s and %s would both be named %s",
+				dir, other, name, t.variable))
+			continue
+		}
+		claimed[t.variable] = name
 		tables = append(tables, t)
 	}
 	if err := errors.Join(problems...); err != nil {

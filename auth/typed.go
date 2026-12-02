@@ -321,16 +321,30 @@ func modelForPolicy[P any](gate *Gate, ability string) (reflect.Type, error) {
 
 	gate.mu.RLock()
 	defer gate.mu.RUnlock()
+	var found reflect.Type
 	for model, registered := range gate.policies {
 		if registered.valueType != want {
 			continue
 		}
+		if found != nil {
+			// Which model - and which policy instance - would answer
+			// would depend on map order.
+			first, second := found.String(), model.String()
+			if second < first {
+				first, second = second, first
+			}
+			return nil, fmt.Errorf("auth: %s is registered as the policy of both %s and %s; "+
+				"give each model a policy type of its own, or name the model with auth.AllowsFor", want, first, second)
+		}
 		if _, ok := registered.abilities[ability]; !ok {
 			return nil, fmt.Errorf("auth: %s does not answer %q", want, ability)
 		}
-		return model, nil
+		found = model
 	}
-	return nil, fmt.Errorf("auth: %s is not registered as the policy of any model; register it with auth.RegisterPolicy", want)
+	if found == nil {
+		return nil, fmt.Errorf("auth: %s is not registered as the policy of any model; register it with auth.RegisterPolicy", want)
+	}
+	return found, nil
 }
 
 // allowsForType is AllowsFor with the model type known only at run time.

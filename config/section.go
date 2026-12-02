@@ -269,7 +269,13 @@ func assign(target reflect.Value, raw any) error {
 				}
 			}
 		}
-		target.Set(reflect.ValueOf(items).Convert(target.Type()))
+		// Element by element, so a named string type - []Region - is
+		// filled as readily as []string.
+		out := reflect.MakeSlice(target.Type(), len(items), len(items))
+		for i, item := range items {
+			out.Index(i).SetString(item)
+		}
+		target.Set(out)
 
 	case reflect.Map:
 		if target.Type().Key().Kind() != reflect.String || target.Type().Elem().Kind() != reflect.String {

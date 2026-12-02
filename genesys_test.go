@@ -527,6 +527,33 @@ func TestConfigureAnswersPreflightsWithoutAnAPIPrefix(t *testing.T) {
 	assert.Equal(t, "feed options", own.body)
 }
 
+// The preflight route an API path gets must not shadow an OPTIONS route
+// Then declares for the same path, nor a fallback.
+func TestConfigurePreflightsLeaveOtherOptionsRoutesAlone(t *testing.T) {
+	app := Configure(t.TempDir()).
+		WithRouting(func(routing *Routing) {
+			routing.APIPrefix("").API(func(r *http.Router) {
+				r.Get("/feed", func(ctx *http.Context) error { return ctx.String("feed") })
+				r.Get("/posts", func(ctx *http.Context) error { return ctx.String("posts") })
+			}).Then(func(r *http.Router) {
+				r.Options("/feed", func(ctx *http.Context) error { return ctx.String("feed options") })
+				r.Fallback(func(ctx *http.Context) error { return ctx.String("fallback") })
+			})
+		}).
+		Create()
+	kernel := kernelFor(t, app)
+
+	own := request(t, kernel, "OPTIONS", "/feed", nil)
+	assert.Equal(t, "feed options", own.body)
+	fallback := request(t, kernel, "OPTIONS", "/posts", nil)
+	assert.Equal(t, "fallback", fallback.body)
+
+	preflight := request(t, kernel, "OPTIONS", "/posts", nil,
+		"Origin", "https://elsewhere.test", "Access-Control-Request-Method", "GET")
+	assert.Equal(t, 204, preflight.status)
+	assert.Equal(t, []string{"*"}, preflight.headers["Access-Control-Allow-Origin"])
+}
+
 // CORS replaces the default policy rather than running after it: an
 // origin the new policy refuses must not keep the default's "*".
 func TestConfigureReplacesTheAPICORSPolicy(t *testing.T) {
