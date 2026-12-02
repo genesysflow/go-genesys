@@ -24,7 +24,7 @@ import (
 // Version is the framework release. `genesys new` pins new projects to
 // it and `genesys --version` reports it, so it is bumped with every
 // release; a test holds it to the newest release in CHANGELOG.md.
-const Version = "1.4.0"
+const Version = "1.5.0"
 
 // Application is the main application container.
 // It orchestrates the entire framework lifecycle.

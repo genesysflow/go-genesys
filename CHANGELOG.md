@@ -5,6 +5,8 @@ All notable changes to Go-Genesys are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-02
+
 ### Changed
 
 - Dependencies move to their latest stable releases, among them Fiber
