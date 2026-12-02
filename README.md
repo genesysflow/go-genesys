@@ -36,7 +36,7 @@ A Laravel-inspired web framework for Go, providing elegant syntax and powerful f
 - **Console**: Rich CLI — `migrate`, `queue:work`, `schedule:work`, `route:list`, `about`, `db:seed`, `db:show`, `cache:clear`, `storage:link`, `config:show`, `key:generate`, twenty-plus `make:*` generators and `make:auth` scaffolding, all built on a command base with prompts, tables and progress bars
 - **Facades**: Static accessors for every core service (`db`, `cache`, `queue`, `auth`, `mail`, ...)
 - **Testing**: HTTP test DSL (`http.NewTestCase`) with `ActingAs`, a cookie jar and Laravel-style assertions, database assertions (`testutil/dbtest`), plus queue/event/mail/notification fakes
-- **Maintenance Mode**: `genesys down`/`up` with secret bypass and 503 + Retry-After
+- **Maintenance Mode**: `go run . down`/`up` with secret bypass and 503 + Retry-After
 - **DB Observability**: `manager.Listen` fires a QueryEvent (SQL, bindings, duration) for every query, and the `devtools` panel renders requests and queries during development
 - **Fake Data**: `support/faker` for factories and seeders (deterministic when seeded)
 
@@ -275,7 +275,7 @@ queuefacade.Dispatch(&SendEmailJob{Email: "user@example.com"})
 queuefacade.DispatchLater(5*time.Minute, &SendEmailJob{Email: "user@example.com"})
 ```
 
-Run workers with `genesys queue:work`; inspect failures with `queue:failed` and retry with `queue:retry <id|all>`. The database driver stores jobs durably (`queue.CreateJobsTables` sets up the tables).
+Run workers with `go run . queue:work`; inspect failures with `queue:failed` and retry with `queue:retry <id|all>`. The database driver stores jobs durably (`queue.CreateJobsTables` sets up the tables).
 
 ## Scheduling
 
@@ -373,7 +373,7 @@ if hash.NeedsRehash(user.PasswordHash) {
 ### Encryption & signed URLs
 
 ```go
-// AES-256-GCM keyed by APP_KEY (genesys key:generate)
+// AES-256-GCM keyed by APP_KEY (go run . key:generate)
 payload, err := crypt.EncryptString("secret")
 plain, err := crypt.DecryptString(payload)
 
@@ -430,39 +430,43 @@ go install github.com/genesysflow/go-genesys/cmd/genesys@latest
 
 # Create a new project
 genesys new myapp
+genesys upgrade              # move a project to the latest framework release
+
+# Everything else runs on the application itself: a Genesys app is its
+# own CLI. Inside the project, use `go run .` or the built binary.
 
 # Generators
-genesys make:controller UserController
-genesys make:model User
-genesys make:migration create_users_table
-genesys make:middleware AuthMiddleware
-genesys make:provider MyServiceProvider
-genesys make:job SendEmail
-genesys make:event OrderShipped
-genesys make:listener SendReceipt
-genesys make:seeder Users
-genesys make:request StoreUser
-genesys make:command SyncOrders
-genesys make:policy Post
+go run . make:controller UserController
+go run . make:model User
+go run . make:migration create_users_table
+go run . make:middleware AuthMiddleware
+go run . make:provider MyServiceProvider
+go run . make:job SendEmail
+go run . make:event OrderShipped
+go run . make:listener SendReceipt --event OrderShipped
+go run . make:seeder Users
+go run . make:request StoreUser
+go run . make:command SyncOrders
+go run . make:policy Post
 
 # Database
-genesys migrate              # run pending migrations
-genesys migrate:rollback     # rollback the last batch
-genesys migrate:reset        # rollback everything
-genesys migrate:fresh        # reset + re-run
-genesys migrate:status
-genesys db:seed [--seeder users]
+go run . migrate              # run pending migrations
+go run . migrate:rollback     # rollback the last batch
+go run . migrate:reset        # rollback everything
+go run . migrate:fresh        # reset + re-run
+go run . migrate:status
+go run . db:seed [--seeder users]
 
 # Runtime
-genesys serve [--port=8080]
-genesys queue:work [--queue=default --tries=3]
-genesys queue:failed / queue:retry <id|all>
-genesys schedule:work / schedule:run / schedule:list
+go run . serve [--port=8080]
+go run . queue:work [--queue=default --tries=3]
+go run . queue:failed / queue:retry <id|all>
+go run . schedule:work / schedule:run / schedule:list
 
 # Utilities
-genesys key:generate [--show]
-genesys route:list
-genesys about
+go run . key:generate [--show]
+go run . route:list
+go run . about
 ```
 
 ## Configuration
