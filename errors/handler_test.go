@@ -186,3 +186,26 @@ func TestKernelFallbackLogsValidationFailures(t *testing.T) {
 	assertValidationResponse(t, k)
 	assert.Contains(t, logger.Messages, "INFO: HTTP Error")
 }
+
+// When an error carries more than one status, the framework error
+// handler, the kernel's fallback and StatusCode all answer with the
+// outermost - the one the handler chose.
+func TestRenderersAgreeOnTheOutermostStatus(t *testing.T) {
+	boom := frameworkerrors.BadRequest("Bad cursor", fiber.ErrNotFound)
+	assert.Equal(t, 400, frameworkerrors.StatusCode(boom))
+
+	for name, withHandler := range map[string]bool{"error handler": true, "kernel fallback": false} {
+		t.Run(name, func(t *testing.T) {
+			app := foundation.New()
+			if withHandler {
+				require.NoError(t, app.Register(&providers.AppServiceProvider{}))
+			}
+			require.NoError(t, app.Boot())
+			k := genhttp.NewKernel(app, genhttp.KernelConfig{DisableStartupMessage: true})
+			k.GET("/", func(ctx *genhttp.Context) error { return boom })
+
+			genhttp.NewTestCase(t, k).Do(genhttp.Get("/").WithHeader("Accept", "application/json")).
+				AssertStatus(400).AssertSee("Bad cursor")
+		})
+	}
+}

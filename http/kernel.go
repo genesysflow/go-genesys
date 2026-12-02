@@ -246,18 +246,11 @@ func createErrorHandler(app contracts.Application) fiber.ErrorHandler {
 			code = validationErr.StatusCode()
 		}
 
-		// errors.As, not a bare type assertion, so a wrapped error still
-		// carries its intended status code through to the client.
-		var fiberErr *fiber.Error
-		if errors.As(err, &fiberErr) {
-			code = fiberErr.Code
-			message = fiberErr.Message
-		}
-
-		var httpErr contracts.HTTPError
-		if errors.As(err, &httpErr) {
-			code = httpErr.StatusCode()
-			message = httpErr.Message()
+		// The chain is searched, so a wrapped error still carries its
+		// intended status through to the client - by the same rule the
+		// framework error handler and the request log use.
+		if explicitCode, explicitMessage, ok := generrors.ExplicitStatus(err); ok {
+			code, message = explicitCode, explicitMessage
 		}
 
 		// Server errors are logged as errors; a 4xx is the client's

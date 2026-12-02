@@ -50,3 +50,35 @@ func TestUnchangedSessionKeepsItsData(t *testing.T) {
 		assert.Equal(t, "Ada", h.get("/read"))
 	}
 }
+
+// A map read from the session and changed in place is saved with the
+// change, without the handler having to Set it again. Save writes an
+// unchanged session's stored form back rather than re-encoding it; this
+// holds because Fiber marks a session dirty when it hands out a value
+// that can be changed in place, and it guards against that ever being
+// lost.
+func TestInPlaceChangesToSessionValuesAreSaved(t *testing.T) {
+	h := newFlashHarness(t, func(app *fiber.App, _ *session.Manager) {
+		app.Get("/start", func(c fiber.Ctx) error {
+			require.NoError(t, session.GetFromContext(c).Set("cart", map[string]any{"apples": 1}))
+			return c.SendString("ok")
+		})
+		app.Get("/add", func(c fiber.Ctx) error {
+			cart := session.GetFromContext(c).Get("cart").(map[string]any)
+			cart["pears"] = 2
+			return c.SendString("ok")
+		})
+		app.Get("/read", func(c fiber.Ctx) error {
+			cart, _ := session.GetFromContext(c).Get("cart").(map[string]any)
+			_, hasPears := cart["pears"]
+			if hasPears {
+				return c.SendString("pears")
+			}
+			return c.SendString("no pears")
+		})
+	})
+
+	h.get("/start")
+	h.get("/add")
+	assert.Equal(t, "pears", h.get("/read"))
+}

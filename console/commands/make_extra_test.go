@@ -128,7 +128,8 @@ func TestMakeListenerRefusesAnUnknownEvent(t *testing.T) {
 	require.NoError(t, cmd.Execute())
 	written, err := os.ReadFile(filepath.Join(root, "app", "listeners", "send_receipt.go"))
 	require.NoError(t, err)
-	assert.Contains(t, string(written), `import "example.com/shop/app/events"`)
+	// Aliased, so it compiles whatever package name app/events declares.
+	assert.Contains(t, string(written), `import events "example.com/shop/app/events"`)
 	assert.Contains(t, string(written), "event *events.OrderShipped")
 }
 

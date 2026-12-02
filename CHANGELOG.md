@@ -35,13 +35,19 @@ All notable changes to Go-Genesys are documented here. The format follows
 ### Added
 
 - `errors.StatusCode(err)` reports the HTTP status an error is answered
-  with, and `errors.AsValidationError(err)` recognises both forms of
+  with, `errors.ExplicitStatus(err)` the status and message it declares,
+  and `errors.AsValidationError(err)` recognises both forms of
   validation failure.
 - `make:listener --event <Event>` generates a listener typed on one of
   the application's events.
 
 ### Fixed
 
+- **An error carrying two statuses was answered differently by each
+  renderer.** For `errors.BadRequest("bad cursor", fiber.ErrNotFound)`
+  the framework error handler answered 404 and the kernel's fallback
+  400. Both now answer with the outermost status, the one the handler
+  chose.
 - **Returning `ctx.Validate`'s error answered 500.** The validator's
   error bag was not recognised as a validation failure, so the
   shortest way to validate in a handler - `return ctx.Validate(&in)` -

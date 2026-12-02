@@ -148,19 +148,12 @@ func (h *Handler) Render(ctx contracts.Context, err error) error {
 	code := http.StatusInternalServerError
 	message := "Internal Server Error"
 
-	// errors.As rather than a bare type assertion, so an error that has been
-	// wrapped — for a stack annotation, or by any caller using %w — is still
-	// classified by its status instead of collapsing to a generic 500.
-	var httpErr contracts.HTTPError
-	if goerrors.As(err, &httpErr) {
-		code = httpErr.StatusCode()
-		message = httpErr.Message()
-	}
-
-	var fiberErr *fiber.Error
-	if goerrors.As(err, &fiberErr) {
-		code = fiberErr.Code
-		message = fiberErr.Message
+	// The chain is searched, not just the error itself, so an error that
+	// has been wrapped — for a stack annotation, or by any caller using
+	// %w — is still classified by its status instead of collapsing to a
+	// generic 500.
+	if explicitCode, explicitMessage, ok := ExplicitStatus(err); ok {
+		code, message = explicitCode, explicitMessage
 	}
 
 	if !wantsJSON(ctx) {
@@ -403,16 +396,44 @@ func StatusCode(err error) int {
 		return http.StatusUnprocessableEntity
 	}
 
-	code := http.StatusInternalServerError
-	var httpErr contracts.HTTPError
-	if goerrors.As(err, &httpErr) {
-		code = httpErr.StatusCode()
+	if code, _, ok := ExplicitStatus(err); ok {
+		return code
 	}
-	var fiberErr *fiber.Error
-	if goerrors.As(err, &fiberErr) {
-		code = fiberErr.Code
+	return http.StatusInternalServerError
+}
+
+// ExplicitStatus finds the status and client-facing message an error
+// declares - through contracts.HTTPError or a *fiber.Error - searching
+// its chain the way errors.As does.
+//
+// When the chain holds more than one, the outermost wins: in
+// errors.BadRequest("bad cursor", fiber.ErrNotFound) the handler chose
+// 400, and the 404 is only the cause it recorded. Every renderer and the
+// request log use this, so they agree on what a request was answered
+// with.
+func ExplicitStatus(err error) (code int, message string, ok bool) {
+	for err != nil {
+		switch e := err.(type) {
+		case contracts.HTTPError:
+			return e.StatusCode(), e.Message(), true
+		case *fiber.Error:
+			return e.Code, e.Message, true
+		}
+		switch e := err.(type) {
+		case interface{ Unwrap() error }:
+			err = e.Unwrap()
+		case interface{ Unwrap() []error }:
+			for _, inner := range e.Unwrap() {
+				if code, message, ok := ExplicitStatus(inner); ok {
+					return code, message, true
+				}
+			}
+			return 0, "", false
+		default:
+			return 0, "", false
+		}
 	}
-	return code
+	return 0, "", false
 }
 
 // AsValidationError reports whether err is a validation failure and
@@ -436,9 +457,7 @@ func AsValidationError(err error) (*ValidationError, bool) {
 	if !goerrors.As(err, &bag) || bag.IsEmpty() {
 		return nil, false
 	}
-	var httpErr contracts.HTTPError
-	var fiberErr *fiber.Error
-	if goerrors.As(err, &httpErr) || goerrors.As(err, &fiberErr) {
+	if _, _, explicit := ExplicitStatus(err); explicit {
 		return nil, false
 	}
 	return NewValidationError(bag.All()), true

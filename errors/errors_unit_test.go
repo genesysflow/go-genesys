@@ -109,6 +109,9 @@ func TestStatusCode(t *testing.T) {
 		{"validator error bag", bag, 422},
 		{"empty error bag", validation.NewValidationErrors(), 500},
 		{"error bag wrapped in an explicit status", frameworkerrors.BadRequest("bad", bag), 400},
+		{"outermost explicit status wins", frameworkerrors.BadRequest("bad", fiber.ErrNotFound), 400},
+		{"outermost fiber status wins", fmt.Errorf("x: %w", fiber.NewError(409, fmt.Sprint(frameworkerrors.NotFound()))), 409},
+		{"joined errors", goerrors.Join(goerrors.New("plain"), frameworkerrors.Forbidden()), 403},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
