@@ -161,21 +161,30 @@ func TestHandlerErrorIsStillReportedWithItsPathAndMethod(t *testing.T) {
 	assert.Equal(t, "GET", errorRecords[0]["method"])
 }
 
-// A 404 is a request that arrived, was understood and was answered, so
-// it keeps the error report it has always had. The connection check
-// deliberately does not cover it: whether it should be quieter is a
-// separate question from whether a connection failure is an error.
-func TestNotFoundIsStillReportedWithItsPathAndMethod(t *testing.T) {
+// A 404 is a request that arrived, was understood and was answered. It
+// is still reported, against the path and method the client sent, but
+// at info level: a 4xx is the client's mistake, and at error level the
+// crawlers and probes every public site attracts would bury the failures
+// someone has to act on. Info rather than debug keeps it in the default
+// log - an unmatched route passes no middleware, so this report is the
+// only trace the request leaves.
+func TestNotFoundIsReportedAtInfoWithItsPathAndMethod(t *testing.T) {
 	addr, logs := serveForConnectionTests(t, 5*time.Second)
 
 	resp := get(t, addr, "/no-such-route")
 	assert.Equal(t, 404, resp)
 
-	errorRecords := logs.recordsAt(t, "error")
-	require.Len(t, errorRecords, 1, "the 404 should be reported once: %v", logs.records(t))
-	assert.Equal(t, "Error occurred", errorRecords[0]["message"])
-	assert.Equal(t, "/no-such-route", errorRecords[0]["path"])
-	assert.Equal(t, "GET", errorRecords[0]["method"])
+	assert.Empty(t, logs.recordsAt(t, "error"), "a 404 is not an application error")
+
+	var reported []map[string]any
+	for _, record := range logs.recordsAt(t, "info") {
+		if record["message"] == "Error occurred" {
+			reported = append(reported, record)
+		}
+	}
+	require.Len(t, reported, 1, "the 404 should be reported once: %v", logs.records(t))
+	assert.Equal(t, "/no-such-route", reported[0]["path"])
+	assert.Equal(t, "GET", reported[0]["method"])
 }
 
 // get performs one request against the test server and returns its

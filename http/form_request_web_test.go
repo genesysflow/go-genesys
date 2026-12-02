@@ -1,6 +1,7 @@
 package http_test
 
 import (
+	"encoding/json"
 	stderrors "errors"
 	"io"
 	"net/http/httptest"
@@ -181,4 +182,49 @@ func TestSessionIsSavedWhenHandlerReturnsError(t *testing.T) {
 
 	body, _ := io.ReadAll(readResp.Body)
 	assert.Equal(t, "kept", string(body))
+}
+
+// A handler that validates with ctx.Validate and returns its error gets
+// the same browser treatment as a form request: back to the form, with
+// the messages and the input flashed.
+func TestReturnedValidateErrorRedirectsBrowserRequests(t *testing.T) {
+	k := webKernel(t)
+	k.POST("/plain", func(ctx *genhttp.Context) error {
+		var in struct {
+			Name  string `form:"name"`
+			Email string `form:"email" validate:"required,email"`
+		}
+		if err := ctx.Bind(&in); err != nil {
+			return err
+		}
+		if err := ctx.Validate(&in); err != nil {
+			return err
+		}
+		return ctx.String("ok")
+	})
+
+	form := url.Values{"name": {"Al"}, "email": {"not-an-email"}}
+	req := httptest.NewRequest("POST", "/plain", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "text/html")
+	req.Header.Set("Referer", "/users/create")
+	resp, err := k.Fiber().Test(req, fiber.TestConfig{Timeout: 0})
+	require.NoError(t, err)
+	require.Equal(t, 302, resp.StatusCode)
+	assert.Equal(t, "/users/create", resp.Header.Get("Location"))
+
+	follow := httptest.NewRequest("GET", "/users/create", nil)
+	follow.Header.Set("Cookie", resp.Header.Get("Set-Cookie"))
+	followResp, err := k.Fiber().Test(follow, fiber.TestConfig{Timeout: 0})
+	require.NoError(t, err)
+	body, _ := io.ReadAll(followResp.Body)
+	assert.Contains(t, string(body), `"anyErrors":true`)
+	assert.Contains(t, string(body), `"oldName":"Al"`)
+
+	// Under the field's name, so the form can show it beside the field.
+	var page struct {
+		EmailError string `json:"emailError"`
+	}
+	require.NoError(t, json.Unmarshal(body, &page))
+	assert.NotEmpty(t, page.EmailError, "the email error should be filed under email: %s", body)
 }

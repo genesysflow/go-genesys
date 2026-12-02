@@ -24,7 +24,7 @@ Two options, mirroring Laravel:
 
 ```bash
 # Option 1: keep a worker running
-genesys schedule:work
+go run . schedule:work
 
 # Option 2: system cron calls in every minute
 * * * * * cd /srv/myapp && ./myapp schedule:run >> /dev/null 2>&1
@@ -110,7 +110,7 @@ runs rather than being silently skipped everywhere.
 ## Testing a task
 
 ```
-genesys schedule:test "nightly report"
+go run . schedule:test "nightly report"
 ```
 
 Runs one task by description immediately, whether or not it is due.

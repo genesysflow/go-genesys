@@ -11,6 +11,7 @@ import (
 
 	"github.com/genesysflow/go-genesys/container"
 	"github.com/genesysflow/go-genesys/contracts"
+	generrors "github.com/genesysflow/go-genesys/errors"
 	"github.com/genesysflow/go-genesys/session"
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/utils/v2"
@@ -237,31 +238,42 @@ func createErrorHandler(app contracts.Application) fiber.ErrorHandler {
 			}
 		}
 
+		validationErr, isValidation := generrors.AsValidationError(err)
+
 		code := fiber.StatusInternalServerError
 		message := ""
-
-		// errors.As, not a bare type assertion, so a wrapped error still
-		// carries its intended status code through to the client.
-		var fiberErr *fiber.Error
-		if errors.As(err, &fiberErr) {
-			code = fiberErr.Code
-			message = fiberErr.Message
+		if isValidation {
+			code = validationErr.StatusCode()
 		}
 
-		var httpErr contracts.HTTPError
-		if errors.As(err, &httpErr) {
-			code = httpErr.StatusCode()
-			message = httpErr.Message()
+		// The chain is searched, so a wrapped error still carries its
+		// intended status through to the client - by the same rule the
+		// framework error handler and the request log use.
+		if explicitCode, explicitMessage, ok := generrors.ExplicitStatus(err); ok {
+			code, message = explicitCode, explicitMessage
 		}
 
-		// Log the error (use different variable name to avoid shadowing)
+		// Server errors are logged as errors; a 4xx is the client's
+		// mistake and is logged at info, so that probes and typos stay
+		// visible without drowning out the failures someone has to act on.
 		if logger, resolveErr := container.Resolve[contracts.Logger](app); resolveErr == nil {
-			logger.Error("HTTP Error",
+			log := logger.Error
+			if code < fiber.StatusInternalServerError {
+				log = logger.Info
+			}
+			log("HTTP Error",
 				"error", err.Error(),
 				"status", code,
 				"path", c.Path(),
 				"method", c.Method(),
 			)
+		}
+
+		if isValidation {
+			return c.Status(code).JSON(fiber.Map{
+				"message": validationErr.Message,
+				"errors":  validationErr.Errors,
+			}, fiber.MIMEApplicationJSON)
 		}
 
 		// Only errors that deliberately carry a client-facing message expose

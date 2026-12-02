@@ -3,6 +3,7 @@ package commands
 import (
 	"bytes"
 	"fmt"
+	"go/format"
 	"os"
 	"path/filepath"
 	"strings"
@@ -123,13 +124,23 @@ func createMigration(app contracts.Application, name string) error {
 	if err != nil {
 		return fmt.Errorf("failed to read bootstrap/app.go: %w", err)
 	}
-	newTxt := strings.Replace(
-		string(txt),
-		"// DO NOT DELETE: Add new migrations here\n",
-		"&m."+support.ToPascalCase(name)+"{},\n\t\t\t// DO NOT DELETE: Add new migrations here\n",
-		1,
-	)
-	if err := os.WriteFile(bootstrapDir+"/app.go", []byte(newTxt), 0644); err != nil {
+	const marker = "// DO NOT DELETE: Add new migrations here\n"
+	entry := "&m." + support.ToPascalCase(name) + "{}"
+	if !strings.Contains(string(txt), marker) {
+		// The migration exists but nothing runs it; saying nothing would
+		// leave the developer wondering why migrate never picks it up.
+		fmt.Printf("✓ Migration created: %s\n", path)
+		fmt.Printf("! bootstrap/app.go has no %q line, so add %s to the Migrations list yourself\n",
+			strings.TrimSpace(marker), entry)
+		return nil
+	}
+	newTxt := []byte(strings.Replace(string(txt), marker, entry+",\n\t\t\t"+marker, 1))
+	// The list's alignment changes once it has entries; keep the file as
+	// gofmt would. Should the file not parse, it is written as edited.
+	if formatted, err := format.Source(newTxt); err == nil {
+		newTxt = formatted
+	}
+	if err := os.WriteFile(bootstrapDir+"/app.go", newTxt, 0644); err != nil {
 		return fmt.Errorf("failed to update bootstrap/app.go: %w", err)
 	}
 
@@ -294,6 +305,10 @@ func createProvider(app contracts.Application, name string) error {
 	return nil
 }
 
+// render executes a template. Go output is gofmt-formatted, so what a
+// generator writes passes the formatting check a project's CI runs
+// without anyone touching it first; a template that renders invalid Go
+// is reported here rather than written to disk.
 func render(templateName string, data any) ([]byte, error) {
 	tmpl, err := template.ParseFS(templates.FS, templateName)
 	if err != nil {
@@ -303,5 +318,12 @@ func render(templateName string, data any) ([]byte, error) {
 	if err := tmpl.Execute(&buf, data); err != nil {
 		return nil, err
 	}
-	return buf.Bytes(), nil
+	if !strings.HasSuffix(templateName, ".go.tmpl") {
+		return buf.Bytes(), nil
+	}
+	formatted, err := format.Source(buf.Bytes())
+	if err != nil {
+		return nil, fmt.Errorf("template %s rendered invalid Go: %w", templateName, err)
+	}
+	return formatted, nil
 }

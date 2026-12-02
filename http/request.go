@@ -10,7 +10,6 @@ import (
 	"mime/multipart"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/genesysflow/go-genesys/contracts"
 	"github.com/gofiber/fiber/v3"
@@ -19,7 +18,7 @@ import (
 // Request wraps Fiber's request to provide a Laravel-like API.
 type Request struct {
 	ctx   fiber.Ctx
-	store sync.Map
+	store valueStore
 
 	// jsonDecoded caches the parsed JSON body. Input() reads one key at
 	// a time and All() reads every key, so without this a request with
@@ -456,13 +455,12 @@ func (r *Request) Accepts(contentType string) bool {
 
 // Get retrieves a value from the request store.
 func (r *Request) Get(key string) any {
-	value, _ := r.store.Load(key)
-	return value
+	return r.store.get(key)
 }
 
 // Set stores a value in the request store.
 func (r *Request) Set(key string, value any) {
-	r.store.Store(key, value)
+	r.store.set(key, value)
 }
 
 // ContentType returns the Content-Type header.

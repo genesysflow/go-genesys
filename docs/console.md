@@ -41,7 +41,7 @@ binary.
 ```
 make:controller [-r]   make:model        make:migration
 make:middleware        make:provider     make:job
-make:event             make:listener     make:seeder
+make:event             make:listener [-e] make:seeder
 make:request           make:command      make:policy
 make:mail              make:notification make:factory
 make:resource          make:rule         make:observer
@@ -53,7 +53,12 @@ make:view              make:component    make:auth
 Generated files land in the conventional directories (`app/jobs`,
 `app/events`, `database/seeders`, ...). `make:view` and `make:component`
 take dot-notation names (`users.index`); every other generator takes a
-type name.
+type name. Generated Go is gofmt-formatted and compiles as written.
+
+`make:listener SendReceipt --event OrderShipped` types the listener on
+`*events.OrderShipped` from `app/events`, ready for `events.Listen`.
+Without `--event` the listener takes any `events.Event`, for registering
+by name with `dispatcher.Listen`.
 
 ### Authentication scaffolding
 
@@ -95,7 +100,7 @@ app.Register(&console.ConsoleServiceProvider{
 })
 ```
 
-`genesys make:command SyncOrders` scaffolds the command file.
+`go run . make:command SyncOrders` scaffolds the command file.
 
 ## Project scaffolding
 

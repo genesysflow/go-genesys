@@ -1,9 +1,26 @@
 package listeners
+{{if .Event}}
+import events "{{.EventsImport}}"
 
-// {{.Name}} handles an event. Register it with a typed listener:
+// {{.Name}} handles the {{.Event}} event. Register it where the
+// dispatcher is wired up:
 //
-//	events.Listen(dispatcher, {{.Name}})
-func {{.Name}}(event *YourEvent) error {
+//	events.Listen(dispatcher, listeners.{{.Name}})
+func {{.Name}}(event *events.{{.Event}}) error {
 	// Handle the event here.
 	return nil
 }
+{{else}}
+import "github.com/genesysflow/go-genesys/events"
+
+// {{.Name}} handles an event. Register it under the event's name:
+//
+//	dispatcher.Listen("order_shipped", listeners.{{.Name}})
+//
+// To have the event arrive as its own type instead, name it when
+// generating the listener: make:listener {{.Name}} --event OrderShipped
+func {{.Name}}(event events.Event) error {
+	// Handle the event here.
+	return nil
+}
+{{end}}

@@ -1,7 +1,9 @@
 package commands
 
 import (
+	"bytes"
 	"fmt"
+	"go/format"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -131,18 +133,7 @@ func createProject(name, moduleName string) error {
 		}
 	}
 
-	// Create go.mod
-	goModContent := fmt.Sprintf(`module %s
-
-go 1.22
-
-require (
-	github.com/genesysflow/go-genesys v%s
-	github.com/spf13/cobra v1.8.1
-)
-`, moduleName, foundation.Version)
-
-	if err := os.WriteFile(filepath.Join(name, "go.mod"), []byte(goModContent), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(name, "go.mod"), []byte(goMod(moduleName)), 0644); err != nil {
 		return fmt.Errorf("failed to create go.mod: %w", err)
 	}
 
@@ -150,24 +141,51 @@ require (
 	fmt.Printf("Next steps:\n")
 	fmt.Printf("  cd %s\n", name)
 	fmt.Printf("  go mod tidy\n")
-	fmt.Printf("  go run main.go\n\n")
+	fmt.Printf("  go run . key:generate\n")
+	fmt.Printf("  go run . serve\n\n")
 
 	return nil
 }
 
+// minimumGo is the oldest toolchain the framework builds with - the go
+// directive of its own go.mod - and so the one a new project must
+// declare: an older one fails the moment the framework is downloaded.
+const minimumGo = "1.26.0"
+
+// goMod returns a new project's go.mod, pinned to this release of the
+// framework.
+func goMod(moduleName string) string {
+	return fmt.Sprintf(`module %s
+
+go %s
+
+require (
+	github.com/genesysflow/go-genesys v%s
+	github.com/spf13/cobra v1.10.2
+)
+`, moduleName, minimumGo, foundation.Version)
+}
+
+// generateFile renders a template to path. Go files are gofmt-formatted,
+// so a new project passes a formatting check before anyone has edited it.
 func generateFile(path, tmplContent string, data TemplateData) error {
 	tmpl, err := template.New("file").Parse(tmplContent)
 	if err != nil {
 		return err
 	}
 
-	file, err := os.Create(path)
-	if err != nil {
+	var buf bytes.Buffer
+	if err := tmpl.Execute(&buf, data); err != nil {
 		return err
 	}
-	defer file.Close()
 
-	return tmpl.Execute(file, data)
+	content := buf.Bytes()
+	if strings.HasSuffix(path, ".go") {
+		if content, err = format.Source(content); err != nil {
+			return fmt.Errorf("generating %s: %w", path, err)
+		}
+	}
+	return os.WriteFile(path, content, 0o644)
 }
 
 // Utility Functions

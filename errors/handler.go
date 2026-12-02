@@ -87,7 +87,18 @@ func (h *Handler) Report(err error, ctx ...contracts.Context) {
 			fields["ip"] = ctx[0].Request().IP()
 		}
 
-		h.logger.WithFields(fields).Error("Error occurred")
+		// A 4xx is the client's mistake, not the application's: a bot
+		// probing for /wp-login.php, an expired link, a form filled in
+		// wrong. Logging those at error level buries the failures someone
+		// has to act on and makes the error rate meaningless, so they are
+		// logged at info - still in the default log, but out of the
+		// error stream.
+		logger := h.logger.WithFields(fields)
+		if StatusCode(err) < http.StatusInternalServerError {
+			logger.Info("Error occurred")
+		} else {
+			logger.Error("Error occurred")
+		}
 	}
 
 	// Call custom reporters
@@ -127,8 +138,7 @@ func wantsJSON(ctx contracts.Context) bool {
 // Render renders an error response.
 func (h *Handler) Render(ctx contracts.Context, err error) error {
 	// Validation errors render in Laravel's 422 shape with per-field messages.
-	var validationErr *ValidationError
-	if goerrors.As(err, &validationErr) {
+	if validationErr, ok := AsValidationError(err); ok {
 		return ctx.Status(validationErr.StatusCode()).JSONResponse(map[string]any{
 			"message": validationErr.Message,
 			"errors":  validationErr.Errors,
@@ -138,19 +148,12 @@ func (h *Handler) Render(ctx contracts.Context, err error) error {
 	code := http.StatusInternalServerError
 	message := "Internal Server Error"
 
-	// errors.As rather than a bare type assertion, so an error that has been
-	// wrapped — for a stack annotation, or by any caller using %w — is still
-	// classified by its status instead of collapsing to a generic 500.
-	var httpErr contracts.HTTPError
-	if goerrors.As(err, &httpErr) {
-		code = httpErr.StatusCode()
-		message = httpErr.Message()
-	}
-
-	var fiberErr *fiber.Error
-	if goerrors.As(err, &fiberErr) {
-		code = fiberErr.Code
-		message = fiberErr.Message
+	// The chain is searched, not just the error itself, so an error that
+	// has been wrapped — for a stack annotation, or by any caller using
+	// %w — is still classified by its status instead of collapsing to a
+	// generic 500.
+	if explicitCode, explicitMessage, ok := ExplicitStatus(err); ok {
+		code, message = explicitCode, explicitMessage
 	}
 
 	if !wantsJSON(ctx) {
@@ -380,6 +383,84 @@ func ServiceUnavailable(message ...string) contracts.HTTPError {
 		msg = message[0]
 	}
 	return contracts.NewHTTPError(http.StatusServiceUnavailable, msg)
+}
+
+// StatusCode reports the HTTP status an error is answered with: what it
+// declares through StatusCode() or a *fiber.Error code, 422 for a
+// validation failure, and 500 for anything else.
+func StatusCode(err error) int {
+	if err == nil {
+		return http.StatusOK
+	}
+	if _, ok := AsValidationError(err); ok {
+		return http.StatusUnprocessableEntity
+	}
+
+	if code, _, ok := ExplicitStatus(err); ok {
+		return code
+	}
+	return http.StatusInternalServerError
+}
+
+// ExplicitStatus finds the status and client-facing message an error
+// declares - through contracts.HTTPError or a *fiber.Error - searching
+// its chain the way errors.As does.
+//
+// When the chain holds more than one, the outermost wins: in
+// errors.BadRequest("bad cursor", fiber.ErrNotFound) the handler chose
+// 400, and the 404 is only the cause it recorded. Every renderer and the
+// request log use this, so they agree on what a request was answered
+// with.
+func ExplicitStatus(err error) (code int, message string, ok bool) {
+	for err != nil {
+		switch e := err.(type) {
+		case contracts.HTTPError:
+			return e.StatusCode(), e.Message(), true
+		case *fiber.Error:
+			return e.Code, e.Message, true
+		}
+		switch e := err.(type) {
+		case interface{ Unwrap() error }:
+			err = e.Unwrap()
+		case interface{ Unwrap() []error }:
+			for _, inner := range e.Unwrap() {
+				if code, message, ok := ExplicitStatus(inner); ok {
+					return code, message, true
+				}
+			}
+			return 0, "", false
+		default:
+			return 0, "", false
+		}
+	}
+	return 0, "", false
+}
+
+// AsValidationError reports whether err is a validation failure and
+// returns it as a *ValidationError.
+//
+// It accepts both shapes a failure arrives in: the *ValidationError a
+// form request produces, and the error bag the validator returns - what
+// ctx.Validate hands back, and what a handler naturally returns as-is.
+// Treating only the first as a validation failure answered the second
+// with a 500 and threw its messages away.
+//
+// An error bag wrapped in an explicit HTTP error - errors.BadRequest
+// with the bag as its cause, say - is not treated as one: the handler
+// chose that status and message, and they are what the client gets.
+func AsValidationError(err error) (*ValidationError, bool) {
+	var validationErr *ValidationError
+	if goerrors.As(err, &validationErr) {
+		return validationErr, true
+	}
+	var bag contracts.ValidationErrors
+	if !goerrors.As(err, &bag) || bag.IsEmpty() {
+		return nil, false
+	}
+	if _, _, explicit := ExplicitStatus(err); explicit {
+		return nil, false
+	}
+	return NewValidationError(bag.All()), true
 }
 
 // ValidationError represents a validation error with field errors.
