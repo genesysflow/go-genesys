@@ -3,6 +3,7 @@ package commands
 import (
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"os"
@@ -95,6 +96,10 @@ func appModule(basePath string) (string, error) {
 // rather than written into a listener that will not compile. The name
 // is matched as given, then in PascalCase, then ignoring case - which
 // finds an OTPRequested asked for as otp_requested.
+//
+// Only types the listener can name are candidates: those in files the
+// current build includes (build tags and GOOS/GOARCH suffixes apply),
+// and not generic ones, which the listener would have to instantiate.
 func resolveEvent(basePath, name string) (string, error) {
 	dir := filepath.Join(basePath, "app", "events")
 	entries, err := os.ReadDir(dir)
@@ -108,6 +113,9 @@ func resolveEvent(basePath, name string) (string, error) {
 		if entry.IsDir() || !strings.HasSuffix(file, ".go") || strings.HasSuffix(file, "_test.go") {
 			continue
 		}
+		if built, err := build.Default.MatchFile(dir, file); err != nil || !built {
+			continue
+		}
 		parsed, err := parser.ParseFile(token.NewFileSet(), filepath.Join(dir, file), nil, parser.SkipObjectResolution)
 		if err != nil {
 			return "", fmt.Errorf("reading app/events: %w", err)
@@ -118,7 +126,7 @@ func resolveEvent(basePath, name string) (string, error) {
 				continue
 			}
 			for _, spec := range gen.Specs {
-				if typeSpec := spec.(*ast.TypeSpec); typeSpec.Name.IsExported() {
+				if typeSpec := spec.(*ast.TypeSpec); typeSpec.Name.IsExported() && typeSpec.TypeParams == nil {
 					types = append(types, typeSpec.Name.Name)
 				}
 			}

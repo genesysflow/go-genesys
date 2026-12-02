@@ -238,15 +238,13 @@ func createErrorHandler(app contracts.Application) fiber.ErrorHandler {
 			}
 		}
 
-		if validationErr, ok := generrors.AsValidationError(err); ok {
-			return c.Status(validationErr.StatusCode()).JSON(fiber.Map{
-				"message": validationErr.Message,
-				"errors":  validationErr.Errors,
-			}, fiber.MIMEApplicationJSON)
-		}
+		validationErr, isValidation := generrors.AsValidationError(err)
 
 		code := fiber.StatusInternalServerError
 		message := ""
+		if isValidation {
+			code = validationErr.StatusCode()
+		}
 
 		// errors.As, not a bare type assertion, so a wrapped error still
 		// carries its intended status code through to the client.
@@ -276,6 +274,13 @@ func createErrorHandler(app contracts.Application) fiber.ErrorHandler {
 				"path", c.Path(),
 				"method", c.Method(),
 			)
+		}
+
+		if isValidation {
+			return c.Status(code).JSON(fiber.Map{
+				"message": validationErr.Message,
+				"errors":  validationErr.Errors,
+			}, fiber.MIMEApplicationJSON)
 		}
 
 		// Only errors that deliberately carry a client-facing message expose

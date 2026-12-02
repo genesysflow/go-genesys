@@ -108,6 +108,7 @@ func TestStatusCode(t *testing.T) {
 		{"validation error", frameworkerrors.NewValidationError(map[string][]string{"a": {"b"}}), 422},
 		{"validator error bag", bag, 422},
 		{"empty error bag", validation.NewValidationErrors(), 500},
+		{"error bag wrapped in an explicit status", frameworkerrors.BadRequest("bad", bag), 400},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

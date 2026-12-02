@@ -423,16 +423,25 @@ func StatusCode(err error) int {
 // ctx.Validate hands back, and what a handler naturally returns as-is.
 // Treating only the first as a validation failure answered the second
 // with a 500 and threw its messages away.
+//
+// An error bag wrapped in an explicit HTTP error - errors.BadRequest
+// with the bag as its cause, say - is not treated as one: the handler
+// chose that status and message, and they are what the client gets.
 func AsValidationError(err error) (*ValidationError, bool) {
 	var validationErr *ValidationError
 	if goerrors.As(err, &validationErr) {
 		return validationErr, true
 	}
 	var bag contracts.ValidationErrors
-	if goerrors.As(err, &bag) && !bag.IsEmpty() {
-		return NewValidationError(bag.All()), true
+	if !goerrors.As(err, &bag) || bag.IsEmpty() {
+		return nil, false
 	}
-	return nil, false
+	var httpErr contracts.HTTPError
+	var fiberErr *fiber.Error
+	if goerrors.As(err, &httpErr) || goerrors.As(err, &fiberErr) {
+		return nil, false
+	}
+	return NewValidationError(bag.All()), true
 }
 
 // ValidationError represents a validation error with field errors.

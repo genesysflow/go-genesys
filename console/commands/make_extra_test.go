@@ -131,3 +131,19 @@ func TestMakeListenerRefusesAnUnknownEvent(t *testing.T) {
 	assert.Contains(t, string(written), `import "example.com/shop/app/events"`)
 	assert.Contains(t, string(written), "event *events.OrderShipped")
 }
+
+// Types the listener could not name are not offered: one in a file the
+// build excludes, and a generic one, which would need type arguments.
+func TestResolveEventSkipsTypesAListenerCannotName(t *testing.T) {
+	root := eventsDir(t, "package events\n\ntype OrderShipped struct{}\n\ntype Envelope[T any] struct{ Payload T }\n")
+	require.NoError(t, os.WriteFile(filepath.Join(root, "app", "events", "excluded.go"),
+		[]byte("//go:build never\n\npackage events\n\ntype Hidden struct{}\n"), 0o600))
+
+	_, err := resolveEvent(root, "Hidden")
+	assert.Error(t, err, "a type in an excluded file is not in the package")
+	_, err = resolveEvent(root, "Envelope")
+	assert.Error(t, err, "a generic type cannot be named without type arguments")
+	got, err := resolveEvent(root, "OrderShipped")
+	require.NoError(t, err)
+	assert.Equal(t, "OrderShipped", got)
+}

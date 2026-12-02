@@ -11,6 +11,7 @@ import (
 	"github.com/genesysflow/go-genesys/foundation"
 	genhttp "github.com/genesysflow/go-genesys/http"
 	"github.com/genesysflow/go-genesys/providers"
+	"github.com/genesysflow/go-genesys/testutil"
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -144,4 +145,44 @@ func TestReturnedValidateErrorIsA422WithoutTheErrorHandler(t *testing.T) {
 	k.POST("/signup", validatingHandler)
 
 	assertValidationResponse(t, k)
+}
+
+// A handler that wraps the validator's errors in an explicit HTTP error
+// chose that status and message; the client gets them, not a 422.
+func TestExplicitStatusAroundValidationErrorsWins(t *testing.T) {
+	app := foundation.New()
+	require.NoError(t, app.Register(&providers.AppServiceProvider{}))
+	require.NoError(t, app.Register(&providers.ValidationServiceProvider{}))
+	require.NoError(t, app.Boot())
+	k := genhttp.NewKernel(app, genhttp.KernelConfig{DisableStartupMessage: true})
+	k.POST("/signup", func(ctx *genhttp.Context) error {
+		var in signup
+		if err := ctx.Bind(&in); err != nil {
+			return err
+		}
+		if err := ctx.Validate(&in); err != nil {
+			return frameworkerrors.BadRequest("Malformed signup", err)
+		}
+		return ctx.String("ok")
+	})
+
+	response := genhttp.NewTestCase(t, k).Do(genhttp.Post("/signup").
+		WithJSON(map[string]string{"email": "not-an-email"}).
+		WithHeader("Accept", "application/json"))
+	response.AssertStatus(400).AssertSee("Malformed signup")
+}
+
+// Without the framework error handler, a validation failure is still
+// logged by the kernel's fallback, like any other client error.
+func TestKernelFallbackLogsValidationFailures(t *testing.T) {
+	logger := &testutil.MockLogger{}
+	app := foundation.New()
+	require.NoError(t, app.Register(&providers.ValidationServiceProvider{}))
+	require.NoError(t, app.Boot())
+	app.SetLogger(logger)
+	k := genhttp.NewKernel(app, genhttp.KernelConfig{DisableStartupMessage: true})
+	k.POST("/signup", validatingHandler)
+
+	assertValidationResponse(t, k)
+	assert.Contains(t, logger.Messages, "INFO: HTTP Error")
 }
