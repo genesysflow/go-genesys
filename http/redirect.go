@@ -301,8 +301,8 @@ func (c *Context) Errors() *support.MessageBag {
 // error handler because session middleware wraps the chain from the
 // outside: flashing after it has already saved would drop the errors.
 func presentValidationFailure(ctx *Context, err error) (bool, error) {
-	var validationErr *errors.ValidationError
-	if !stderrors.As(err, &validationErr) {
+	validationErr, ok := errors.AsValidationError(err)
+	if !ok {
 		return false, nil
 	}
 

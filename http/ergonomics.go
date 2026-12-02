@@ -10,9 +10,6 @@ import (
 // it unexported means only SetUser can populate it.
 const contextUserKey = "genesys.auth.user"
 
-// contextRouteKey is the store key holding the matched *Route.
-const contextRouteKey = "genesys.route"
-
 // SetUser stashes the authenticated user on the request. Guards and the
 // auth middleware call this once per request so handlers do not have to
 // re-resolve the user from the session or token on every access.
@@ -76,14 +73,13 @@ func (c *Context) Old(key string, defaultValue ...string) string {
 
 // setRoute records the route that matched this request.
 func (c *Context) setRoute(route *Route) {
-	c.Set(contextRouteKey, route)
+	c.route = route
 }
 
 // Route returns the route that matched this request, or nil for handlers
 // registered outside the router (fallbacks, raw Fiber middleware).
 func (c *Context) Route() *Route {
-	route, _ := c.Get(contextRouteKey).(*Route)
-	return route
+	return c.route
 }
 
 // RouteName returns the matched route's name, or an empty string when the

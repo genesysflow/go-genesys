@@ -7,8 +7,8 @@ go install github.com/genesysflow/go-genesys/cmd/genesys@latest
 genesys new myapp
 cd myapp
 go mod tidy
-genesys key:generate
-genesys serve
+go run . key:generate
+go run . serve
 ```
 
 ## Application lifecycle

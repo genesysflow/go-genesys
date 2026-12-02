@@ -203,7 +203,7 @@ if err := gate.Authorize(user, "update-post", post); err != nil {
 }
 ```
 
-Generate policy scaffolds with `genesys make:policy Post`.
+Generate policy scaffolds with `go run . make:policy Post`.
 
 ## Remember Me
 

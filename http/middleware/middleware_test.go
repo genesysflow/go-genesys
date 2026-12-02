@@ -14,6 +14,7 @@ import (
 	genhttp "github.com/genesysflow/go-genesys/http"
 	"github.com/genesysflow/go-genesys/http/middleware"
 	"github.com/genesysflow/go-genesys/providers"
+	"github.com/genesysflow/go-genesys/testutil"
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -306,4 +307,37 @@ func TestCORSCredentialsWithExplicitOrigins(t *testing.T) {
 	assert.Equal(t, "true", resp.Header.Get("Access-Control-Allow-Credentials"))
 	assert.Equal(t, "https://app.example.com", resp.Header.Get("Access-Control-Allow-Origin"))
 	assert.Contains(t, resp.Header.Get("Vary"), "Origin")
+}
+
+// The request log carries the status the client actually received, even
+// when the handler returned an error that is only rendered after the
+// middleware chain has finished.
+func TestLoggerRecordsTheStatusOfAReturnedError(t *testing.T) {
+	logger := &statusRecorder{}
+	k := newKernel(t)
+	k.Use(middleware.Logger(logger))
+	k.GET("/missing", func(ctx *genhttp.Context) error {
+		return fiber.NewError(fiber.StatusNotFound, "no such thing")
+	})
+	k.GET("/ok", func(ctx *genhttp.Context) error { return ctx.String("ok") })
+
+	tc := genhttp.NewTestCase(t, k)
+	tc.Get("/missing").AssertStatus(404)
+	tc.Get("/ok").AssertOK()
+
+	assert.Equal(t, []any{404, 200}, logger.statuses)
+}
+
+// statusRecorder is a logger that keeps the status field of each record.
+type statusRecorder struct {
+	testutil.MockLogger
+	statuses []any
+}
+
+func (l *statusRecorder) Info(msg string, fields ...any) {
+	for i := 0; i+1 < len(fields); i += 2 {
+		if fields[i] == "status" {
+			l.statuses = append(l.statuses, fields[i+1])
+		}
+	}
 }

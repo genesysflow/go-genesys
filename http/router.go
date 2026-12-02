@@ -3,7 +3,9 @@ package http
 import (
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/genesysflow/go-genesys/contracts"
 	"github.com/gofiber/fiber/v3"
@@ -26,6 +28,17 @@ type Router struct {
 	namedRoutes map[string]*Route
 	groups      []*Router
 	parent      *Router
+	shared      *routerShared
+}
+
+// routerShared is state common to a router and every group beneath it.
+type routerShared struct {
+	// generation counts changes to any middleware stack in the tree. A
+	// route's assembled chain is cached against the generation it was
+	// built at, so registering middleware late - Use after the routes,
+	// Route.Middleware after the route - is seen by the next request
+	// without every request re-assembling its chain.
+	generation atomic.Uint64
 }
 
 // NewRouter creates a new Router instance.
@@ -36,6 +49,7 @@ func NewRouter(app contracts.Application, fiberApp *fiber.App) *Router {
 		routes:      make([]*Route, 0),
 		namedRoutes: make(map[string]*Route),
 		groups:      make([]*Router, 0),
+		shared:      &routerShared{},
 	}
 }
 
@@ -61,36 +75,31 @@ func routerFromCtx(c fiber.Ctx) *Router {
 // route that matched so handlers can reach it via ctx.Route(). route may
 // be nil for handlers registered outside the route table (fallbacks).
 func (r *Router) wrapRouteHandler(route *Route, handler HandlerFunc, middleware ...MiddlewareFunc) fiber.Handler {
+	// A fallback has no Route to hold its chain, so it keeps one here.
+	var fallbackChain atomic.Pointer[middlewareChain]
+	middleware = slices.Clone(middleware)
+
 	return func(c fiber.Ctx) error {
 		// Recorded on the Fiber context rather than only on the Context,
 		// so that anything built from the request - a Response, say - can
 		// still resolve a route name.
 		c.Locals(routerLocalKey{}, r)
 
-		ctx := NewContext(c, r.app)
+		state := newRequestState(c, r.app)
+		ctx := &state.ctx
 
 		// Route middleware is read at request time, not registration
 		// time: Route.Middleware() is chained after the route is
-		// registered, and appending there can reallocate the slice.
-		routeMiddleware := middleware
+		// registered.
+		var stack []MiddlewareFunc
 		if route != nil {
 			ctx.setRoute(route)
-			routeMiddleware = route.middleware
+			stack = r.chain(&route.chain, route.middleware)
+		} else {
+			stack = r.chain(&fallbackChain, middleware)
 		}
 
-		// Collect all middleware (group middleware + route middleware)
-		allMiddleware := make([]MiddlewareFunc, 0, len(r.middleware)+len(routeMiddleware))
-		allMiddleware = append(allMiddleware, r.middleware...)
-		allMiddleware = append(allMiddleware, routeMiddleware...)
-
-		// If we're in a group, add parent middleware
-		if r.parent != nil {
-			parentMiddleware := r.collectParentMiddleware()
-			allMiddleware = append(parentMiddleware, allMiddleware...)
-		}
-
-		// Execute middleware chain
-		err := r.executeMiddleware(ctx, allMiddleware, handler)
+		err := state.chain.run(ctx, stack, handler)
 		if err != nil {
 			if handled, presentErr := presentValidationFailure(ctx, err); handled {
 				return presentErr
@@ -100,46 +109,48 @@ func (r *Router) wrapRouteHandler(route *Route, handler HandlerFunc, middleware 
 	}
 }
 
-// collectParentMiddleware collects middleware from all parent routers.
-func (r *Router) collectParentMiddleware() []MiddlewareFunc {
-	if r.parent == nil {
-		return nil
-	}
-
-	parentMiddleware := r.parent.collectParentMiddleware()
-	return append(parentMiddleware, r.parent.middleware...)
+// middlewareChain is a route's complete middleware stack - every
+// enclosing router's, outermost first, then the route's own - as of one
+// generation of the router tree.
+type middlewareChain struct {
+	generation uint64
+	stack      []MiddlewareFunc
 }
 
-// executeMiddleware executes the middleware chain.
-//
-// The continuation is handed to each middleware as its next argument and
-// published on the context as well, so ctx.Next() and next() are the same
-// call. The two spellings are indistinguishable at a glance, and leaving
-// ctx.next nil made ctx.Next() fall through to Fiber's own chain instead -
-// silently skipping every remaining MiddlewareFunc and the route handler.
-func (r *Router) executeMiddleware(ctx *Context, middleware []MiddlewareFunc, handler HandlerFunc) error {
-	if len(middleware) == 0 {
-		return handler(ctx)
+// chain returns the full middleware stack for a route of this router
+// whose own middleware is own, reusing the cached stack unless some
+// router in the tree, or the route, has had middleware added since.
+func (r *Router) chain(cache *atomic.Pointer[middlewareChain], own []MiddlewareFunc) []MiddlewareFunc {
+	// Read before building: middleware registered while the stack is
+	// being assembled bumps the generation past this one, so the next
+	// request rebuilds rather than keeping a stack that may predate it.
+	generation := r.shared.generation.Load()
+	if cached := cache.Load(); cached != nil && cached.generation == generation {
+		return cached.stack
 	}
 
-	index := 0
-	var next func() error
-	next = func() error {
-		if ctx.IsAborted() {
-			return nil
-		}
-		index++
-		if index < len(middleware) {
-			return middleware[index](ctx, next)
-		}
-		// The handler ends the chain: were ctx.next left pointing here, a
-		// handler calling ctx.Next() would re-enter itself for ever.
-		ctx.SetNext(nil)
-		return handler(ctx)
+	var lineage []*Router
+	for router := r; router != nil; router = router.parent {
+		lineage = append(lineage, router)
 	}
 
-	ctx.SetNext(next)
-	return middleware[0](ctx, next)
+	size := len(own)
+	for _, router := range lineage {
+		size += len(router.middleware)
+	}
+	stack := make([]MiddlewareFunc, 0, size)
+	for i := len(lineage) - 1; i >= 0; i-- {
+		stack = append(stack, lineage[i].middleware...)
+	}
+	stack = append(stack, own...)
+
+	cache.Store(&middlewareChain{generation: generation, stack: stack})
+	return stack
+}
+
+// middlewareChanged invalidates every cached chain in the router tree.
+func (r *Router) middlewareChanged() {
+	r.shared.generation.Add(1)
 }
 
 // App returns the application instance.
@@ -206,16 +217,20 @@ func (r *Router) addRoute(method, path string, handler HandlerFunc, middleware .
 	fullPath := r.prefix + path
 
 	route := &Route{
-		method:     method,
-		path:       fullPath,
-		handler:    handler,
-		middleware: middleware,
+		method:  method,
+		path:    fullPath,
+		handler: handler,
+		// Copied, so the route owns its stack: appending to a slice the
+		// caller also passed to other routes would write into its spare
+		// capacity, and Route.Middleware on one route would then change
+		// what another one runs.
+		middleware: slices.Clone(middleware),
 		router:     r,
 	}
 	r.routes = append(r.routes, route)
 
 	// Register with Fiber
-	wrappedHandler := r.wrapRouteHandler(route, handler, middleware...)
+	wrappedHandler := r.wrapRouteHandler(route, handler)
 	switch method {
 	case "GET":
 		r.fiber.Get(fullPath, wrappedHandler)
@@ -242,11 +257,12 @@ func (r *Router) Group(prefix string, fn func(*Router), middleware ...Middleware
 		app:         r.app,
 		fiber:       r.fiber,
 		prefix:      r.prefix + prefix,
-		middleware:  middleware,
+		middleware:  slices.Clone(middleware), // owned, as for a route's
 		routes:      make([]*Route, 0),
 		namedRoutes: r.namedRoutes, // Share named routes with parent
 		groups:      make([]*Router, 0),
 		parent:      r,
+		shared:      r.shared,
 	}
 
 	r.groups = append(r.groups, group)
@@ -256,6 +272,7 @@ func (r *Router) Group(prefix string, fn func(*Router), middleware ...Middleware
 // Use registers global middleware for this router/group.
 func (r *Router) Use(middleware ...MiddlewareFunc) {
 	r.middleware = append(r.middleware, middleware...)
+	r.middlewareChanged()
 }
 
 // Static serves static files from a directory.
@@ -335,6 +352,7 @@ type Route struct {
 	handler    HandlerFunc
 	middleware []MiddlewareFunc
 	router     *Router
+	chain      atomic.Pointer[middlewareChain]
 }
 
 // Name sets the route name.
@@ -349,6 +367,9 @@ func (r *Route) Name(name string) *Route {
 // Middleware adds middleware to the route.
 func (r *Route) Middleware(middleware ...MiddlewareFunc) *Route {
 	r.middleware = append(r.middleware, middleware...)
+	if r.router != nil {
+		r.router.middlewareChanged()
+	}
 	return r
 }
 

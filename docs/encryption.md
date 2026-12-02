@@ -5,8 +5,8 @@
 Everything cryptographic is keyed by `APP_KEY`:
 
 ```bash
-genesys key:generate          # writes APP_KEY=base64:... to .env
-genesys key:generate --show   # print without writing
+go run . key:generate          # writes APP_KEY=base64:... to .env
+go run . key:generate --show   # print without writing
 ```
 
 Register the provider so the facade is available:

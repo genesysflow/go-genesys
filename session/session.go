@@ -23,7 +23,6 @@ func init() {
 type Session struct {
 	store     *session.Session
 	sess      *session.Store
-	id        string
 	data      map[string]any
 	oldFlash  map[string]any // flashed on the previous request; visible now, gone after Save
 	newFlash  map[string]any // flashed on this request; visible now and next request
@@ -209,7 +208,6 @@ func (m *Manager) Get(c fiber.Ctx) (*Session, error) {
 	s := &Session{
 		store:     sess,
 		sess:      m.store,
-		id:        sess.ID(),
 		data:      make(map[string]any),
 		oldFlash:  make(map[string]any),
 		newFlash:  make(map[string]any),
@@ -253,9 +251,14 @@ func (m *Manager) Middleware() fiber.Handler {
 	}
 }
 
-// ID returns the session ID.
+// ID returns the session ID. It is read from the underlying session
+// rather than remembered from when the session was loaded, so it still
+// answers correctly after Regenerate - which is exactly when a caller
+// recording the ID (an audit trail of logins, say) asks for it.
 func (s *Session) ID() string {
-	return s.id
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.store.ID()
 }
 
 // Regenerate regenerates the session ID.
@@ -468,9 +471,15 @@ func (s *Session) Save() error {
 
 	// Only data flashed this request survives into the next one; the
 	// previous request's flash data ages out here.
+	//
+	// The delete is conditional because it is not free: it marks the
+	// session dirty, and a dirty session is re-encoded on save instead of
+	// having its stored snapshot written back. Deleting a key that was
+	// never there turned every request - for nearly every session, which
+	// carries no flash - into a full re-encode.
 	if len(s.newFlash) > 0 {
 		s.store.Set("_flash", s.newFlash)
-	} else {
+	} else if s.store.Get("_flash") != nil {
 		s.store.Delete("_flash")
 	}
 	s.oldFlash = make(map[string]any)

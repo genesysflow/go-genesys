@@ -15,6 +15,7 @@ import (
 
 	"github.com/genesysflow/go-genesys/container"
 	"github.com/genesysflow/go-genesys/contracts"
+	generrors "github.com/genesysflow/go-genesys/errors"
 	"github.com/genesysflow/go-genesys/http"
 	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
@@ -69,12 +70,24 @@ func Logger(logger contracts.Logger) http.MiddlewareFunc {
 		// Execute request
 		err := next()
 
+		// An error returned down the chain has not been rendered yet -
+		// the error handler runs once the whole chain has returned - so
+		// the response still carries its default 200. The status logged
+		// is the one the error stands for, by the framework's own rules:
+		// a browser's failed form is logged as its 422 although it is
+		// answered with a redirect back to the form, and a custom error
+		// handler is free to answer differently.
+		status := ctx.FiberCtx().Response().StatusCode()
+		if err != nil {
+			status = generrors.StatusCode(err)
+		}
+
 		// Log request
 		duration := time.Since(start)
 		logger.Info("HTTP Request",
 			"method", ctx.Method(),
 			"path", ctx.Path(),
-			"status", ctx.FiberCtx().Response().StatusCode(),
+			"status", status,
 			"duration", duration.String(),
 			"ip", ctx.IP(),
 		)
