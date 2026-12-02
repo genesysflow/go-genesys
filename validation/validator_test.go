@@ -162,3 +162,14 @@ func TestErrorsUseFormNamesWhenThereIsNoJSONName(t *testing.T) {
 	assert.True(t, errs.Has("full_name"), "json name wins: %v", errs.All())
 	assert.True(t, errs.Has("Age"), "no tag, Go name: %v", errs.All())
 }
+
+// A field kept out of JSON but bound from a form is still named by its
+// form name.
+func TestErrorsUseFormNamesForFieldsExcludedFromJSON(t *testing.T) {
+	type signup struct {
+		Email string `json:"-" form:"email" validate:"required"`
+	}
+
+	errs := New().Validate(&signup{}).Errors()
+	assert.True(t, errs.Has("email"), "%v", errs.All())
+}

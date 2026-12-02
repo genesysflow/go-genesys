@@ -2,13 +2,18 @@ package commands
 
 import (
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/genesysflow/go-genesys/contracts"
 	"github.com/genesysflow/go-genesys/support"
 	"github.com/spf13/cobra"
+	"golang.org/x/mod/modfile"
 )
 
 // generatorSpec describes a simple template-driven make:* generator.
@@ -69,18 +74,75 @@ func writeStub(app contracts.Application, dir, name, template string, data map[s
 }
 
 // appModule reads the application's module path from its go.mod, for a
-// stub that imports one of the application's own packages.
+// stub that imports one of the application's own packages. It uses the
+// go command's own parser, so any valid go.mod is read correctly - a
+// comment after the path, a tab, a quoted path.
 func appModule(basePath string) (string, error) {
-	goMod, err := os.ReadFile(filepath.Join(basePath, "go.mod"))
+	path := filepath.Join(basePath, "go.mod")
+	goMod, err := os.ReadFile(path)
 	if err != nil {
 		return "", err
 	}
-	for line := range strings.Lines(string(goMod)) {
-		if module, ok := strings.CutPrefix(strings.TrimSpace(line), "module "); ok {
-			return strings.Trim(strings.TrimSpace(module), `"`), nil
+	module := modfile.ModulePath(goMod)
+	if module == "" {
+		return "", fmt.Errorf("no module directive in %s", path)
+	}
+	return module, nil
+}
+
+// resolveEvent finds the event type a listener is asked to handle among
+// the exported types declared in app/events, so a typo is reported
+// rather than written into a listener that will not compile. The name
+// is matched as given, then in PascalCase, then ignoring case - which
+// finds an OTPRequested asked for as otp_requested.
+func resolveEvent(basePath, name string) (string, error) {
+	dir := filepath.Join(basePath, "app", "events")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", fmt.Errorf("no app/events package to find %s in: create the event with make:event %s", name, name)
+	}
+
+	var types []string
+	for _, entry := range entries {
+		file := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(file, ".go") || strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		parsed, err := parser.ParseFile(token.NewFileSet(), filepath.Join(dir, file), nil, parser.SkipObjectResolution)
+		if err != nil {
+			return "", fmt.Errorf("reading app/events: %w", err)
+		}
+		for _, decl := range parsed.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.TYPE {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				if typeSpec := spec.(*ast.TypeSpec); typeSpec.Name.IsExported() {
+					types = append(types, typeSpec.Name.Name)
+				}
+			}
 		}
 	}
-	return "", fmt.Errorf("no module directive in %s", filepath.Join(basePath, "go.mod"))
+
+	pascal := support.ToPascalCase(name)
+	for _, candidate := range []string{name, pascal} {
+		if slices.Contains(types, candidate) {
+			return candidate, nil
+		}
+	}
+	for _, typ := range types {
+		if strings.EqualFold(typ, pascal) {
+			return typ, nil
+		}
+	}
+
+	slices.Sort(types)
+	known := "none yet"
+	if len(types) > 0 {
+		known = strings.Join(types, ", ")
+	}
+	return "", fmt.Errorf("app/events has no event %s (it has: %s); create it with make:event %s", name, known, pascal)
 }
 
 // MakeJobCommand creates the make:job command.
@@ -124,7 +186,11 @@ func MakeListenerCommand(app contracts.Application) *cobra.Command {
 				if err != nil {
 					return fmt.Errorf("make:listener --event imports app/events, so it needs the application's module path: %w", err)
 				}
-				data["Event"] = support.ToPascalCase(event)
+				resolved, err := resolveEvent(app.BasePath(), event)
+				if err != nil {
+					return err
+				}
+				data["Event"] = resolved
 				data["EventsImport"] = module + "/app/events"
 			}
 			return writeStub(app, "app/listeners", name, "listener.go.tmpl", data)
