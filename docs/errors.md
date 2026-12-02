@@ -25,12 +25,24 @@ still renders as 404.
 
 ## Validation errors
 
-`*errors.ValidationError` (as produced by `http.ValidateRequest`) always
-renders as Laravel's 422 shape:
+A validation failure renders as Laravel's 422 shape for API clients:
 
 ```json
 {"message": "The given data was invalid.", "errors": {"email": ["..."]}}
 ```
+
+That covers both forms a failure takes: the `*errors.ValidationError` a
+form request (`http.ValidateRequest`) returns, and the error bag
+`ctx.Validate` returns, so a handler can hand either straight back:
+
+```go
+if err := ctx.Validate(&input); err != nil {
+    return err // 422 for API clients; back to the form for browsers
+}
+```
+
+A browser submitting a form is redirected back to it with the messages
+and its input flashed, as with a form request.
 
 ## Debug mode
 
@@ -40,6 +52,13 @@ trace (captured at the point of failure when the error was wrapped with
 internal error text routinely leaks SQL, paths, and hostnames.
 
 ## Reporting
+
+Every reported error is logged with its path, method and client IP.
+Server errors (5xx, and any error without a status) are logged at error
+level; client errors (4xx: not found, unauthorized, failed validation)
+at info level, so the probes and typos every public site attracts stay
+visible without burying the failures someone has to act on. Custom
+reporters receive both.
 
 ```go
 handler.AddReporter(func(err error, ctx contracts.Context) {

@@ -27,13 +27,21 @@ type Validator struct {
 func New() *Validator {
 	v := validator.New()
 
-	// Use JSON tag names for field names
+	// Errors are filed under the name the client sent the field by: its
+	// JSON name, or for a struct that only binds forms, its form name.
+	// Falling back to the Go field name instead filed a form's "email"
+	// error under "Email", where the form looking it up never found it.
 	v.RegisterTagNameFunc(func(fld reflect.StructField) string {
-		name := strings.SplitN(fld.Tag.Get("json"), ",", 2)[0]
-		if name == "-" {
-			return ""
+		for _, tag := range []string{"json", "form"} {
+			name := strings.SplitN(fld.Tag.Get(tag), ",", 2)[0]
+			if name == "-" {
+				return ""
+			}
+			if name != "" {
+				return name
+			}
 		}
-		return name
+		return ""
 	})
 
 	instance := &Validator{

@@ -5,6 +5,7 @@ import (
 
 	"github.com/go-playground/validator/v10"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type User struct {
@@ -143,4 +144,21 @@ func TestValidationResult_Accessors(t *testing.T) {
 	jsonBytes, err := result.Errors().ToJSON()
 	assert.NoError(t, err)
 	assert.Contains(t, string(jsonBytes), "Name is required")
+}
+
+// A struct that binds a form names its fields with form tags, and its
+// errors are filed under those names; a json tag still takes priority.
+func TestErrorsUseFormNamesWhenThereIsNoJSONName(t *testing.T) {
+	type signup struct {
+		Email string `form:"email" validate:"required"`
+		Name  string `json:"full_name" form:"name" validate:"required"`
+		Age   int    `validate:"required"`
+	}
+
+	result := New().Validate(&signup{})
+	require.True(t, result.Fails())
+	errs := result.Errors()
+	assert.True(t, errs.Has("email"), "form name: %v", errs.All())
+	assert.True(t, errs.Has("full_name"), "json name wins: %v", errs.All())
+	assert.True(t, errs.Has("Age"), "no tag, Go name: %v", errs.All())
 }

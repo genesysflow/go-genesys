@@ -88,3 +88,60 @@ func TestHTMLDebugPageShowsStack(t *testing.T) {
 	assert.Contains(t, string(body), "secret internal detail")
 	assert.Contains(t, string(body), "goroutine")
 }
+
+type signup struct {
+	Email string `json:"email" validate:"required,email"`
+}
+
+func validatingHandler(ctx *genhttp.Context) error {
+	var in signup
+	if err := ctx.Bind(&in); err != nil {
+		return err
+	}
+	if err := ctx.Validate(&in); err != nil {
+		return err
+	}
+	return ctx.String("ok")
+}
+
+func assertValidationResponse(t *testing.T, k *genhttp.Kernel) {
+	t.Helper()
+	response := genhttp.NewTestCase(t, k).Do(genhttp.Post("/signup").
+		WithJSON(map[string]string{"email": "not-an-email"}).
+		WithHeader("Accept", "application/json"))
+
+	response.AssertStatus(422)
+	var body struct {
+		Message string              `json:"message"`
+		Errors  map[string][]string `json:"errors"`
+	}
+	require.NoError(t, response.JSON(&body))
+	assert.Equal(t, "The given data was invalid.", body.Message)
+	assert.NotEmpty(t, body.Errors["email"], "the field's messages must reach the client, under its name: %v", body.Errors)
+}
+
+// The shortest way to validate in a handler - return what ctx.Validate
+// returned - answers 422 with the field messages, as a form request does,
+// rather than a 500 that throws them away.
+func TestReturnedValidateErrorIsA422(t *testing.T) {
+	app := foundation.New()
+	require.NoError(t, app.Register(&providers.AppServiceProvider{}))
+	require.NoError(t, app.Register(&providers.ValidationServiceProvider{}))
+	require.NoError(t, app.Boot())
+	k := genhttp.NewKernel(app, genhttp.KernelConfig{DisableStartupMessage: true})
+	k.POST("/signup", validatingHandler)
+
+	assertValidationResponse(t, k)
+}
+
+// And the same without the framework error handler bound, through the
+// kernel's own fallback.
+func TestReturnedValidateErrorIsA422WithoutTheErrorHandler(t *testing.T) {
+	app := foundation.New()
+	require.NoError(t, app.Register(&providers.ValidationServiceProvider{}))
+	require.NoError(t, app.Boot())
+	k := genhttp.NewKernel(app, genhttp.KernelConfig{DisableStartupMessage: true})
+	k.POST("/signup", validatingHandler)
+
+	assertValidationResponse(t, k)
+}

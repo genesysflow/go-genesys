@@ -87,7 +87,18 @@ func (h *Handler) Report(err error, ctx ...contracts.Context) {
 			fields["ip"] = ctx[0].Request().IP()
 		}
 
-		h.logger.WithFields(fields).Error("Error occurred")
+		// A 4xx is the client's mistake, not the application's: a bot
+		// probing for /wp-login.php, an expired link, a form filled in
+		// wrong. Logging those at error level buries the failures someone
+		// has to act on and makes the error rate meaningless, so they are
+		// logged at info - still in the default log, but out of the
+		// error stream.
+		logger := h.logger.WithFields(fields)
+		if StatusCode(err) < http.StatusInternalServerError {
+			logger.Info("Error occurred")
+		} else {
+			logger.Error("Error occurred")
+		}
 	}
 
 	// Call custom reporters
@@ -127,8 +138,7 @@ func wantsJSON(ctx contracts.Context) bool {
 // Render renders an error response.
 func (h *Handler) Render(ctx contracts.Context, err error) error {
 	// Validation errors render in Laravel's 422 shape with per-field messages.
-	var validationErr *ValidationError
-	if goerrors.As(err, &validationErr) {
+	if validationErr, ok := AsValidationError(err); ok {
 		return ctx.Status(validationErr.StatusCode()).JSONResponse(map[string]any{
 			"message": validationErr.Message,
 			"errors":  validationErr.Errors,
@@ -380,6 +390,49 @@ func ServiceUnavailable(message ...string) contracts.HTTPError {
 		msg = message[0]
 	}
 	return contracts.NewHTTPError(http.StatusServiceUnavailable, msg)
+}
+
+// StatusCode reports the HTTP status an error is answered with: what it
+// declares through StatusCode() or a *fiber.Error code, 422 for a
+// validation failure, and 500 for anything else.
+func StatusCode(err error) int {
+	if err == nil {
+		return http.StatusOK
+	}
+	if _, ok := AsValidationError(err); ok {
+		return http.StatusUnprocessableEntity
+	}
+
+	code := http.StatusInternalServerError
+	var httpErr contracts.HTTPError
+	if goerrors.As(err, &httpErr) {
+		code = httpErr.StatusCode()
+	}
+	var fiberErr *fiber.Error
+	if goerrors.As(err, &fiberErr) {
+		code = fiberErr.Code
+	}
+	return code
+}
+
+// AsValidationError reports whether err is a validation failure and
+// returns it as a *ValidationError.
+//
+// It accepts both shapes a failure arrives in: the *ValidationError a
+// form request produces, and the error bag the validator returns - what
+// ctx.Validate hands back, and what a handler naturally returns as-is.
+// Treating only the first as a validation failure answered the second
+// with a 500 and threw its messages away.
+func AsValidationError(err error) (*ValidationError, bool) {
+	var validationErr *ValidationError
+	if goerrors.As(err, &validationErr) {
+		return validationErr, true
+	}
+	var bag contracts.ValidationErrors
+	if goerrors.As(err, &bag) && !bag.IsEmpty() {
+		return NewValidationError(bag.All()), true
+	}
+	return nil, false
 }
 
 // ValidationError represents a validation error with field errors.

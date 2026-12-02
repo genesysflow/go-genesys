@@ -11,6 +11,7 @@ import (
 
 	"github.com/genesysflow/go-genesys/container"
 	"github.com/genesysflow/go-genesys/contracts"
+	generrors "github.com/genesysflow/go-genesys/errors"
 	"github.com/genesysflow/go-genesys/session"
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/utils/v2"
@@ -237,6 +238,13 @@ func createErrorHandler(app contracts.Application) fiber.ErrorHandler {
 			}
 		}
 
+		if validationErr, ok := generrors.AsValidationError(err); ok {
+			return c.Status(validationErr.StatusCode()).JSON(fiber.Map{
+				"message": validationErr.Message,
+				"errors":  validationErr.Errors,
+			}, fiber.MIMEApplicationJSON)
+		}
+
 		code := fiber.StatusInternalServerError
 		message := ""
 
@@ -254,9 +262,15 @@ func createErrorHandler(app contracts.Application) fiber.ErrorHandler {
 			message = httpErr.Message()
 		}
 
-		// Log the error (use different variable name to avoid shadowing)
+		// Server errors are logged as errors; a 4xx is the client's
+		// mistake and is logged at info, so that probes and typos stay
+		// visible without drowning out the failures someone has to act on.
 		if logger, resolveErr := container.Resolve[contracts.Logger](app); resolveErr == nil {
-			logger.Error("HTTP Error",
+			log := logger.Error
+			if code < fiber.StatusInternalServerError {
+				log = logger.Info
+			}
+			log("HTTP Error",
 				"error", err.Error(),
 				"status", code,
 				"path", c.Path(),
