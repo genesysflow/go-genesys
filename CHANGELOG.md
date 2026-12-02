@@ -5,6 +5,87 @@ All notable changes to Go-Genesys are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Client errors are logged at info level, not error.** A 4xx - a
+  404 from a crawler, a 401, a failed validation - was logged by the
+  error handler as `ERR Error occurred`, which buried real failures and
+  made the error rate meaningless. 4xx responses are now reported at
+  info level, so they stay in the default log; 5xx and errors without a
+  status stay at error level. Custom reporters (`Handler.AddReporter`)
+  still receive every error. Alerting that counts error-level lines will
+  see fewer of them.
+- **Faster request handling.** The per-request cost of the HTTP layer
+  roughly halves (a plain route: 401ns -> 206ns, 7 -> 2 allocations;
+  nested groups with middleware: 667ns -> 252ns, 15 -> 3 allocations).
+  The context, request and response are allocated together; the
+  context's key/value store no longer pays for a `sync.Map` on requests
+  that never use it; and a route's middleware stack is assembled once
+  and cached instead of on every request. Middleware added after
+  registration (`Use`, `Route.Middleware`) still applies to the next
+  request.
+- **Sessions save faster.** An unchanged session was re-encoded on
+  every request because the flash bookkeeping marked it dirty; it now
+  writes its stored form back untouched, about 15% off every request
+  with a session.
+- `genesys new` writes a gofmt-formatted project, and every `make:*`
+  generator writes gofmt-formatted Go, so a project's formatting check
+  passes on code nobody has edited yet.
+
+### Added
+
+- `errors.StatusCode(err)` reports the HTTP status an error is answered
+  with, and `errors.AsValidationError(err)` recognises both forms of
+  validation failure.
+- `make:listener --event <Event>` generates a listener typed on one of
+  the application's events.
+
+### Fixed
+
+- **Returning `ctx.Validate`'s error answered 500.** The validator's
+  error bag was not recognised as a validation failure, so the
+  shortest way to validate in a handler - `return ctx.Validate(&in)` -
+  gave the client "Internal Server Error" and dropped the field
+  messages. It now renders the 422 envelope for API clients and
+  redirects browsers back to the form with errors and input flashed,
+  exactly as a form request does.
+- **The request log reported 200 for failed requests.** `Logger` read
+  the status before the error handler had rendered the error, so a
+  handler returning `errors.NotFound()` was logged as `status=200`. It
+  now logs the status the error stands for (`errors.StatusCode`): 404
+  there, 500 for an error without one. A browser's failed form is
+  logged as 422 although it is answered with a redirect back to it.
+- **Route middleware could leak between routes.** Routes or groups
+  given the same middleware slice shared its backing array, so
+  `Route.Middleware()` or `Router.Use()` on one could change what
+  another ran. Each route and group now owns its stack.
+- **`Session.ID()` was stale after `Regenerate()`.** It returned the ID
+  the session was loaded with; it now returns the current one.
+- **`genesys new` started projects on v1.2.0 with `go 1.22`.**
+  `foundation.Version` had not been bumped since v1.2.0, so new projects
+  pinned a release two versions old and `genesys --version` misreported
+  itself; the go directive now matches the framework's minimum (1.26).
+  A test now holds `foundation.Version` to the newest CHANGELOG release.
+- **`make:listener` generated code that did not compile.** It named a
+  placeholder `YourEvent` type, which broke the build of the whole
+  application until edited. Every Go generator is now compiled in CI,
+  not just parsed.
+- `make:migration` keeps `bootstrap/app.go` gofmt-formatted, and says
+  so when it cannot find the line to register the migration on instead
+  of silently leaving it unregistered.
+- **Validation errors on form-only structs were filed under the Go field
+  name.** A struct tagged `form:"email"` with no `json` tag had its error
+  filed under `Email`, so the form looking up `email` never found it.
+  The validator now falls back to the `form` name; a `json` name still
+  takes priority.
+- **The docs ran application commands on the `genesys` binary.** The
+  README and guides showed `genesys make:model`, `genesys migrate`,
+  `genesys serve` and so on, none of which exist there: `genesys` only
+  has `new` and `upgrade`, and the rest run on the application itself
+  (`go run . make:model`). `genesys new` and the generated README also
+  pointed at `go run main.go`, which prints help rather than serving;
+  they now give `go run . key:generate` and `go run . serve`.
+
 ## [1.4.0] - 2026-11-05
 
 ### Changed
