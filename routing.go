@@ -92,21 +92,28 @@ func (r *Routing) register(middleware *Middleware) func(*http.Router) {
 		}
 
 		if len(api) > 0 {
+			var apiRoutes []*http.Route
 			router.Prefix(apiPrefix).Middleware(apiStack...).Group(func(group *http.Router) {
 				for _, routes := range api {
 					routes(group)
 				}
-
-				// A browser asks before a cross-origin PUT or a request
-				// with an Authorization header, with an OPTIONS request
-				// no route declares. Group middleware only runs once a
-				// route matches, so without this the preflight is
-				// answered 405 and the CORS policy never sees it. Routes
-				// that declare their own OPTIONS are matched first.
-				if preflights && apiPrefix != "" {
-					group.Options("/*", func(ctx *http.Context) error { return ctx.NoContent() })
-				}
+				apiRoutes = group.Routes()
 			})
+
+			// A browser asks before a cross-origin PUT or a request with
+			// an Authorization header, with an OPTIONS request no route
+			// declares. Group middleware only runs once a route matches,
+			// so without a route for it the preflight is answered 405 and
+			// the CORS policy never sees it. Each API path gets one, with
+			// or without a prefix; a path that declares its own OPTIONS
+			// keeps it.
+			if preflights {
+				router.Middleware(apiStack...).Group(func(group *http.Router) {
+					for _, path := range preflightPaths(apiRoutes) {
+						group.Options(path, func(ctx *http.Context) error { return ctx.NoContent() })
+					}
+				})
+			}
 		}
 
 		for _, routes := range then {
@@ -120,6 +127,25 @@ func (r *Routing) register(middleware *Middleware) func(*http.Router) {
 			panic(err)
 		}
 	}
+}
+
+// preflightPaths lists, once each and in order, the paths among routes
+// that have no OPTIONS route of their own.
+func preflightPaths(routes []*http.Route) []string {
+	answered := map[string]bool{}
+	for _, route := range routes {
+		if route.GetMethod() == "OPTIONS" {
+			answered[route.GetPath()] = true
+		}
+	}
+	var paths []string
+	for _, route := range routes {
+		if path := route.GetPath(); !answered[path] {
+			answered[path] = true
+			paths = append(paths, path)
+		}
+	}
+	return paths
 }
 
 // checkViewRoutes checks the literal route names the views use against

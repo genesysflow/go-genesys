@@ -219,6 +219,32 @@ func TestAllowsAndEnsureInAHandler(t *testing.T) {
 	assert.Equal(t, 403, status)
 }
 
+// A typed check names the policy's method, so the policy answers: an
+// ability defined on the gate under the same name must not answer for it.
+func TestTypedChecksAskThePolicyNotADefinedAbility(t *testing.T) {
+	actingAs := int64(2) // not alice, so UserPolicy.Update refuses
+	kernel := typedApp(t, &actingAs, func(gate *auth.Gate) {
+		require.NoError(t, auth.RegisterPolicy[User](gate, &UserPolicy{}))
+		gate.Define("update", func(user auth.Authenticatable, args ...any) bool { return true })
+	})
+
+	alice := &User{Model: database.Model{ID: 1}}
+	kernel.Router().Get("/users/{user}/edit", func(ctx *genhttp.Context) error {
+		return ctx.String("edit")
+	}, auth.Authorize((*UserPolicy).Update, "user"))
+	kernel.Router().Get("/allows", func(ctx *genhttp.Context) error {
+		if auth.Allows(ctx, (*UserPolicy).Update, alice) {
+			return ctx.String("allowed")
+		}
+		return auth.Ensure(ctx, (*UserPolicy).Update, alice)
+	})
+
+	status, _ := get(t, kernel, "/users/1/edit")
+	assert.Equal(t, 403, status, "Authorize")
+	status, _ = get(t, kernel, "/allows")
+	assert.Equal(t, 403, status, "Allows and Ensure")
+}
+
 func TestAuthenticatedResolvesTheGuardItself(t *testing.T) {
 	actingAs := int64(0)
 	kernel := typedApp(t, &actingAs, nil)

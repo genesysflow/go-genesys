@@ -130,9 +130,18 @@ func decodeStruct(cfg contracts.Config, prefix string, value reflect.Value, prob
 		if field.Type.Kind() == reflect.Struct && field.Type != durationType {
 			// A scalar where the section belongs - `mail: off` - would
 			// otherwise read as a section with nothing in it.
-			if raw := cfg.Get(key); !isEmpty(raw) {
+			raw := cfg.Get(key)
+			if !isEmpty(raw) {
 				if _, ok := raw.(map[string]any); !ok {
 					*problems = append(*problems, fmt.Sprintf("%s: %q is not a section of settings", key, fmt.Sprint(raw)))
+					continue
+				}
+			}
+			// A required section must be written out, even when every
+			// field in it has a default to fall back on.
+			if required {
+				if section, _ := raw.(map[string]any); len(section) == 0 {
+					*problems = append(*problems, fmt.Sprintf("%s: is required", key))
 					continue
 				}
 			}

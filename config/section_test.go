@@ -134,3 +134,26 @@ func TestSectionRefusesADurationTooLongToHold(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1500*time.Millisecond, settings.Grace)
 }
+
+func TestSectionRequiresARequiredNestedSection(t *testing.T) {
+	type smtp struct {
+		Host string `default:"localhost"`
+	}
+	type settings struct {
+		SMTP smtp `config:"smtp,required"`
+	}
+
+	for name, app := range map[string]map[string]any{
+		"absent": {},
+		"empty":  {"smtp": map[string]any{}},
+	} {
+		_, err := config.Section[settings](loaded(map[string]any{"app": app}), "app")
+		require.Error(t, err, name)
+		assert.Contains(t, err.Error(), "app.smtp: is required", name)
+	}
+
+	cfg := loaded(map[string]any{"app": map[string]any{"smtp": map[string]any{"port": 25}}})
+	got, err := config.Section[settings](cfg, "app")
+	require.NoError(t, err)
+	assert.Equal(t, "localhost", got.SMTP.Host)
+}

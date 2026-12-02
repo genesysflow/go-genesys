@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/format"
 	"go/parser"
 	"go/token"
@@ -144,16 +145,30 @@ func load(dir string) (*pkg, error) {
 	p := &pkg{structs: map[string]*structDecl{}, identifiers: map[string]string{}}
 	var order []string
 
+	// A file named for one platform - post_linux.go, post_windows_amd64.go
+	// - is compiled on that platform alone, so, like a //go:build file,
+	// its declarations cannot be relied on. A context set to no real
+	// platform matches none of those names.
+	platforms := build.Default
+	platforms.GOOS, platforms.GOARCH = "genesys", "genesys"
+	platforms.BuildTags, platforms.ToolTags, platforms.ReleaseTags = nil, nil, nil
+	platforms.CgoEnabled = false
+
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || name == FileName {
+			continue
+		}
+		if matches, err := platforms.MatchFile(dir, name); err != nil {
+			return nil, err
+		} else if !matches {
 			continue
 		}
 		file, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, parser.ParseComments|parser.SkipObjectResolution)
 		if err != nil {
 			return nil, err
 		}
-		if build := buildConstrained(file); build {
+		if buildConstrained(file) {
 			continue
 		}
 		if p.name == "" {

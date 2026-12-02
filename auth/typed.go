@@ -172,7 +172,7 @@ func Authorize[P any, M any](ability func(P, Authenticatable, *M) bool, param st
 			return err
 		}
 
-		if !gate.Allows(UserFrom(ctx), name, model) {
+		if !allowsForType(gate, UserFrom(ctx), name, modelType[M](), model) {
 			return errors.Forbidden("This action is unauthorized.")
 		}
 		return next()
@@ -220,7 +220,7 @@ func Allows[P any, M any](ctx *http.Context, ability func(P, Authenticatable, *M
 	if err != nil {
 		panic(err)
 	}
-	return gate.Allows(UserFrom(ctx), name, model)
+	return allowsForType(gate, UserFrom(ctx), name, modelType[M](), model)
 }
 
 // Ensure returns a 403 error unless the request's user may perform the
@@ -235,7 +235,7 @@ func Ensure[P any, M any](ctx *http.Context, ability func(P, Authenticatable, *M
 	if err != nil {
 		return err
 	}
-	if !gate.Allows(UserFrom(ctx), name, model) {
+	if !allowsForType(gate, UserFrom(ctx), name, modelType[M](), model) {
 		return errors.Forbidden("This action is unauthorized.")
 	}
 	return nil
@@ -334,15 +334,24 @@ func modelForPolicy[P any](gate *Gate, ability string) (reflect.Type, error) {
 }
 
 // allowsForType is AllowsFor with the model type known only at run time.
-func allowsForType(gate *Gate, user Authenticatable, ability string, model reflect.Type) bool {
-	if allowed, decided := gate.runBefore(user, ability); decided {
+//
+// The policy answers, not whatever else the gate knows by that name: an
+// ability defined with Gate.Define under the same name is not consulted,
+// because the caller named this policy's method. Before hooks still run
+// first, as they do for every check.
+func allowsForType(gate *Gate, user Authenticatable, ability string, model reflect.Type, instance ...any) bool {
+	if allowed, decided := gate.runBefore(user, ability, instance...); decided {
 		return allowed
 	}
 	resolvedPolicy := gate.policyForType(model)
 	if resolvedPolicy == nil {
 		return false
 	}
-	allowed, _ := callPolicy(resolvedPolicy, user, ability, nil)
+	var target any
+	if len(instance) > 0 {
+		target = instance[0]
+	}
+	allowed, _ := callPolicy(resolvedPolicy, user, ability, target)
 	return allowed
 }
 

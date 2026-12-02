@@ -100,6 +100,10 @@ All notable changes to Go-Genesys are documented here. The format follows
   (`routes: ...`) rather than crashing the process.
 - The example application uses the typed guards, typed validation,
   table descriptors and a typed `settings.App` section throughout.
+- **`middleware.CORS` answers only real preflights itself** - an
+  `OPTIONS` request carrying `Origin` and `Access-Control-Request-Method`.
+  Any other `OPTIONS` request reaches the route that declares it, where it
+  was answered 204 before the route ran.
 
 ## [1.5.0] - 2026-12-02
 
