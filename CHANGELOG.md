@@ -21,9 +21,10 @@ All notable changes to Go-Genesys are documented here. The format follows
   signed out every user on deploy. File, database, Redis and custom
   session storages now fall back to the bare id when the new key is
   missing, and only for an entry that decodes as a session. The next save
-  moves the session to the new key. Destroying or regenerating a session
-  also removes its old entry, so a logout cannot be undone through that
-  fallback.
+  moves the session to the new key and removes the old entry, so losing
+  the new key later cannot bring the pre-upgrade copy back. Destroying or
+  regenerating a session also removes its old entry, first, so a logout
+  cannot be undone through that fallback.
 
 ## [1.4.0] - 2026-11-05
 

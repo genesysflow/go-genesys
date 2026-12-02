@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/gob"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 )
@@ -28,10 +30,16 @@ const sessionKeyPrefix = "session:"
 //     middleware never hands their entries to the session store.
 //
 // The next Save writes the session under the new key in the v3 form for
-// good. Delete removes the bare entry too, so destroying or regenerating a
-// session cannot bring an older copy back through the fallback.
+// good, and then retires the bare entry, so losing the new key later (to
+// eviction or a shorter lifetime) cannot bring the old snapshot back.
+// Delete removes the bare entry first, so a destroy or regenerate that fails
+// halfway leaves the current entry rather than only the older copy.
 type legacyPayloadStorage struct {
 	fiber.Storage
+
+	// migrating holds the keys Get served from a bare entry, until a Set of
+	// that key retires it.
+	migrating sync.Map
 }
 
 // Get retrieves a session payload, converting a legacy one to the v3 form.
@@ -57,9 +65,31 @@ func (s *legacyPayloadStorage) GetWithContext(ctx context.Context, key string) (
 		return nil, err
 	}
 	if payload, ok := sessionPayload(raw); ok {
+		s.migrating.Store(key, struct{}{})
 		return payload, nil
 	}
 	return nil, nil
+}
+
+// Set stores a session payload, retiring its pre-v3.7.0 entry once the
+// session has moved to the new key.
+func (s *legacyPayloadStorage) Set(key string, val []byte, exp time.Duration) error {
+	return s.SetWithContext(context.Background(), key, val, exp)
+}
+
+// SetWithContext is Set bounded by ctx.
+func (s *legacyPayloadStorage) SetWithContext(ctx context.Context, key string, val []byte, exp time.Duration) error {
+	if err := s.Storage.SetWithContext(ctx, key, val, exp); err != nil {
+		return err
+	}
+	if _, ok := s.migrating.LoadAndDelete(key); ok {
+		if err := s.deleteLegacy(ctx, key); err != nil {
+			// The session itself is stored; retire the bare entry on the
+			// next save instead of failing this one.
+			s.migrating.Store(key, struct{}{})
+		}
+	}
+	return nil
 }
 
 // Delete removes a session, along with its pre-v3.7.0 entry.
@@ -67,11 +97,19 @@ func (s *legacyPayloadStorage) Delete(key string) error {
 	return s.DeleteWithContext(context.Background(), key)
 }
 
-// DeleteWithContext is Delete bounded by ctx.
+// DeleteWithContext is Delete bounded by ctx. The bare entry goes first:
+// were the current one deleted first and the second delete to fail, the
+// fallback would load the older copy back.
 func (s *legacyPayloadStorage) DeleteWithContext(ctx context.Context, key string) error {
-	if err := s.Storage.DeleteWithContext(ctx, key); err != nil {
+	if err := s.deleteLegacy(ctx, key); err != nil {
 		return err
 	}
+	s.migrating.Delete(key)
+	return s.Storage.DeleteWithContext(ctx, key)
+}
+
+// deleteLegacy removes the pre-v3.7.0 entry of key when one holds a session.
+func (s *legacyPayloadStorage) deleteLegacy(ctx context.Context, key string) error {
 	bare, ok := legacyKey(key)
 	if !ok {
 		return nil

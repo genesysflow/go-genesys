@@ -2,7 +2,9 @@ package session_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/gob"
+	"errors"
 	"io"
 	"net/http/httptest"
 	"strconv"
@@ -100,6 +102,17 @@ func TestSessionStoredUnderBareIDStillLoads(t *testing.T) {
 			moved, err := storage.Get("session:old-session")
 			require.NoError(t, err)
 			assert.NotNil(t, moved, "the save should store the session under the new key")
+			old, err := storage.Get("old-session")
+			require.NoError(t, err)
+			assert.Nil(t, old, "the save should retire the bare entry")
+
+			// Losing the new key (eviction, a shorter lifetime) must not
+			// bring the pre-upgrade snapshot back.
+			require.NoError(t, storage.Delete("session:old-session"))
+			body = legacyRequest(t, storage, "old-session", func(c fiber.Ctx) error {
+				return c.SendString(strconv.Itoa(session.GetFromContext(c).GetInt("user_id")))
+			})
+			assert.Equal(t, "0", body)
 		})
 	}
 }
@@ -178,4 +191,43 @@ func legacyStorages(t *testing.T) map[string]fiber.Storage {
 	all := storages(t)
 	all["redis"], _ = newRedisStorage(t)
 	return all
+}
+
+// failingDelete is a storage whose deletes of one key fail.
+type failingDelete struct {
+	fiber.Storage
+	key string
+}
+
+func (f *failingDelete) Delete(key string) error {
+	return f.DeleteWithContext(context.Background(), key)
+}
+
+func (f *failingDelete) DeleteWithContext(ctx context.Context, key string) error {
+	if key == f.key {
+		return errors.New("storage unavailable")
+	}
+	return f.Storage.DeleteWithContext(ctx, key)
+}
+
+// When deleting the bare entry fails, the current entry must survive:
+// deleting it first would leave only the older copy for the fallback to
+// load back.
+func TestFailedLegacyDeleteKeepsCurrentSession(t *testing.T) {
+	for name, storage := range legacyStorages(t) {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, storage.Set("old-session", encodeV3Payload(t, map[any]any{"user_id": 1}), time.Hour))
+			require.NoError(t, storage.Set("session:old-session", encodeV3Payload(t, map[any]any{"user_id": 2}), time.Hour))
+
+			manager := session.NewManager(session.Config{
+				CookieName:    "sid",
+				CustomStorage: &failingDelete{Storage: storage, key: "old-session"},
+			})
+			require.Error(t, manager.Store().Delete(context.Background(), "old-session"))
+
+			current, err := storage.Get("session:old-session")
+			require.NoError(t, err)
+			assert.NotNil(t, current, "the current entry should outlive a failed legacy delete")
+		})
+	}
 }
