@@ -48,3 +48,24 @@ func TestRegisterJobTypeKeepsAPinnedName(t *testing.T) {
 func TestRegisterJobTypeRefusesNil(t *testing.T) {
 	assert.Panics(t, func() { RegisterJobType(nil) })
 }
+
+type valueReceiverJob struct {
+	Count int `json:"count"`
+}
+
+func (j valueReceiverJob) Handle() error { return nil }
+
+// A job registered as a value is still decoded into a pointer: a value
+// cannot be decoded into.
+func TestRegisterJobTypeDecodesAValueJob(t *testing.T) {
+	RegisterJobType(valueReceiverJob{})
+
+	name, body, err := marshalJob(valueReceiverJob{Count: 3})
+	require.NoError(t, err)
+
+	job, gotName, err := unmarshalJob(body)
+	require.NoError(t, err)
+	assert.Equal(t, name, gotName)
+	require.IsType(t, &valueReceiverJob{}, job)
+	assert.Equal(t, 3, job.(*valueReceiverJob).Count)
+}

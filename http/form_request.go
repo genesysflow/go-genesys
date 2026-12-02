@@ -42,8 +42,9 @@ type ProvidesRules interface {
 //	    }
 //	}
 //
-// They are checked against the same prepared input as ProvidesRules, and
-// fail with the same messages a struct tag would.
+// They check the bound fields as they stand after PrepareForValidation -
+// the values the handler receives - and fail with the same messages a
+// struct tag would.
 type ProvidesTypedRules interface {
 	Rules() validation.Rules
 }
@@ -129,7 +130,7 @@ func ValidateRequest[T any](ctx *Context) (*T, error) {
 
 	if typed, ok := any(req).(ProvidesTypedRules); ok {
 		if rules := typed.Rules(); len(rules) > 0 {
-			mergeFailures(&failures, validator.ValidateRules(req, preparedInput(ctx, req), rules).Messages())
+			mergeFailures(&failures, validator.ValidateRules(req, rules).Messages())
 		}
 	}
 

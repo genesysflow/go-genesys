@@ -35,10 +35,9 @@ func (f *profileForm) Rules() validation.Rules {
 }
 
 func TestTypedRulesNameFieldsAsTheClientSendsThem(t *testing.T) {
-	form := &profileForm{}
-	input := map[string]any{"name": "A", "email_address": "", "Age": 12, "state": "gone", "note": "too long"}
+	form := &profileForm{Name: "A", Email: "", Age: 12, Status: "gone", Audit: Audit{Note: "too long"}}
 
-	result := validation.New().ValidateRules(form, input, form.Rules())
+	result := validation.New().ValidateRules(form, form.Rules())
 	require.True(t, result.Fails())
 
 	messages := result.Messages()
@@ -47,9 +46,8 @@ func TestTypedRulesNameFieldsAsTheClientSendsThem(t *testing.T) {
 }
 
 func TestTypedRulesPass(t *testing.T) {
-	form := &profileForm{}
-	input := map[string]any{"name": "Ada", "email_address": "ada@example.com", "Age": 36, "state": "live", "note": "ok"}
-	result := validation.New().ValidateRules(form, input, form.Rules())
+	form := &profileForm{Name: "Ada", Email: "ada@example.com", Age: 36, Status: "live", Audit: Audit{Note: "ok"}}
+	result := validation.New().ValidateRules(form, form.Rules())
 	assert.True(t, result.Passes(), result.All())
 }
 
@@ -70,7 +68,7 @@ func TestTypedRulesRefuseAValueReceiver(t *testing.T) {
 		require.NotNil(t, recovered)
 		assert.Contains(t, recovered, "pointer receiver")
 	}()
-	validation.New().ValidateRules(form, map[string]any{}, form.Rules())
+	validation.New().ValidateRules(form, form.Rules())
 }
 
 func TestTypedUniqueIgnoresAValueHoldingSeparators(t *testing.T) {
@@ -88,20 +86,19 @@ func TestTypedUniqueIgnoresAValueHoldingSeparators(t *testing.T) {
 	type form struct {
 		Email string `json:"email"`
 	}
-	f := &form{}
+	f := &form{Email: "a.b,c|d@example.com"}
 	rules := func(r rule.Database) validation.Rules {
 		return validation.Rules{validation.Field(&f.Email, r)}
 	}
 	unique := rule.Unique(table("users"), "email")
-	input := map[string]any{"email": "a.b,c|d@example.com"}
 
-	assert.True(t, v.ValidateRules(f, input, rules(unique)).Fails(), "the address is taken")
+	assert.True(t, v.ValidateRules(f, rules(unique)).Fails(), "the address is taken")
 
 	// The ignored value holds a dot, a comma and a pipe - the separators
 	// a rule string is split on - and still names the row.
-	assert.True(t, v.ValidateRules(f, input, rules(unique.Ignore("a.b,c|d@example.com", "email"))).Passes())
-	assert.True(t, v.ValidateRules(f, input, rules(unique.Ignore(3))).Passes())
-	assert.True(t, v.ValidateRules(f, input, rules(unique.Ignore(4))).Fails())
+	assert.True(t, v.ValidateRules(f, rules(unique.Ignore("a.b,c|d@example.com", "email"))).Passes())
+	assert.True(t, v.ValidateRules(f, rules(unique.Ignore(3))).Passes())
+	assert.True(t, v.ValidateRules(f, rules(unique.Ignore(4))).Fails())
 }
 
 type table string
@@ -114,4 +111,21 @@ func keys(m map[string][]string) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+type priorityForm struct {
+	Priority int `json:"priority"`
+}
+
+// The field is checked as the int it is. Round-tripped through JSON it
+// would be a float64, on which the validator's oneof panics.
+func TestTypedRulesCheckTheFieldsGoValue(t *testing.T) {
+	form := &priorityForm{Priority: 2}
+	rules := validation.Rules{validation.Field(&form.Priority, rule.In(1, 2))}
+	assert.True(t, validation.New().ValidateRules(form, rules).Passes())
+
+	form.Priority = 3
+	result := validation.New().ValidateRules(form, rules)
+	require.True(t, result.Fails())
+	assert.NotEmpty(t, result.FirstFor("priority"))
 }

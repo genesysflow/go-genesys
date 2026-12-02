@@ -27,7 +27,9 @@ All notable changes to Go-Genesys are documented here. The format follows
   `Use`) and the groups (`Web`, `API`), registers pre-routing handlers
   (`PreRouting(middleware.MethodOverride())`), and turns on CSRF
   protection for the web group with `ValidateCSRFTokens(except...)`,
-  keyed from `APP_KEY`.
+  keyed from `APP_KEY`. The api group's CORS policy is replaced with
+  `CORS(config)` or removed with `WithoutCORS()`, and its preflights are
+  answered even for routes that declare no `OPTIONS` handler.
 - **Laravel-style route registration.** `r.Get`, `r.Post`, `r.Put`,
   `r.Patch`, `r.Delete`, `r.Options` and `r.Head`; `{param}` and
   `{param?}` placeholders alongside `:param`; and fluent groups -
@@ -67,8 +69,8 @@ All notable changes to Go-Genesys are documented here. The format follows
   program starts. `--check` fails on a stale file; `make:model`
   regenerates it.
 - **Jobs and listeners by type.** `WithJobs(&jobs.PublishPost{})`
-  registers queued jobs without a `JobName` (`queue.RegisterJobType`
-  outside the builder), and `WithEvents(func(d *events.Dispatcher) {
+  registers queued jobs, with or without a `JobName`
+  (`queue.RegisterJobType` outside the builder), and `WithEvents(func(d *events.Dispatcher) {
   events.Listen(d, listeners.QueuePublishing) })` registers listeners in
   one place.
 - **`genesys vet`** checks route, view, relation, column and config

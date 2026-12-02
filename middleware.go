@@ -29,6 +29,7 @@ type Middleware struct {
 	global     []http.MiddlewareFunc
 	web        []http.MiddlewareFunc
 	api        []http.MiddlewareFunc
+	cors       http.MiddlewareFunc // first in the api group; nil when off
 	preRouting []fiber.Handler
 }
 
@@ -47,7 +48,7 @@ func newMiddleware(app *foundation.Application) *Middleware {
 		// An API is meant to be called from elsewhere; the session-backed
 		// site is not, and advertising its pages as cross-origin readable
 		// would give away what its cookie protects.
-		api: []http.MiddlewareFunc{middleware.CORS()},
+		cors: middleware.CORS(),
 	}
 }
 
@@ -87,6 +88,31 @@ func (m *Middleware) Web(middleware ...http.MiddlewareFunc) *Middleware {
 // with Routing.API runs.
 func (m *Middleware) API(middleware ...http.MiddlewareFunc) *Middleware {
 	m.api = append(m.api, middleware...)
+	return m
+}
+
+// CORS replaces the api group's cross-origin policy, which by default
+// lets any origin read the API without credentials:
+//
+//	middleware.CORS(httpmw.CORSConfig{
+//	    AllowOrigins:     "https://app.example.com",
+//	    AllowMethods:     "GET,POST,PUT,PATCH,DELETE,OPTIONS",
+//	    AllowHeaders:     "Origin,Content-Type,Accept,Authorization",
+//	    AllowCredentials: true,
+//	})
+//
+// It replaces the default rather than running after it, so an origin the
+// new policy refuses gets no Access-Control-Allow-Origin at all.
+func (m *Middleware) CORS(config middleware.CORSConfig) *Middleware {
+	m.cors = middleware.CORS(config)
+	return m
+}
+
+// WithoutCORS leaves the api group without a cross-origin policy, for an
+// API only ever called from its own origin, or one whose policy is set
+// elsewhere - a proxy, or middleware added with API.
+func (m *Middleware) WithoutCORS() *Middleware {
+	m.cors = nil
 	return m
 }
 
@@ -144,4 +170,13 @@ func (m *Middleware) globalStack() []http.MiddlewareFunc {
 	return append(make([]http.MiddlewareFunc, 0, len(m.global)), m.global...)
 }
 func (m *Middleware) webStack() []http.MiddlewareFunc { return slices.Clone(m.web) }
-func (m *Middleware) apiStack() []http.MiddlewareFunc { return slices.Clone(m.api) }
+func (m *Middleware) apiStack() []http.MiddlewareFunc {
+	if m.cors == nil {
+		return slices.Clone(m.api)
+	}
+	return append([]http.MiddlewareFunc{m.cors}, m.api...)
+}
+
+// answersPreflights reports whether the api group has a CORS policy to
+// answer a browser's preflight with.
+func (m *Middleware) answersPreflights() bool { return m.cors != nil }

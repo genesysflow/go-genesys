@@ -470,3 +470,69 @@ func TestConfigureStopsTheBootOnAMisconfiguredSection(t *testing.T) {
 	assert.Contains(t, err.Error(), "blog.title: is required")
 	assert.Contains(t, err.Error(), `blog.per_page: "lots" is not a whole number`)
 }
+
+// A browser's preflight is an OPTIONS request no route declares. It must
+// still reach the api group's CORS policy, not be answered 405 by the
+// router before any group middleware runs.
+func TestConfigureAnswersAPIPreflights(t *testing.T) {
+	app := Configure(t.TempDir()).
+		WithRouting(func(routing *Routing) {
+			routing.Web(func(r *http.Router) {
+				r.Put("/profile", func(ctx *http.Context) error { return ctx.String("saved") })
+			}).API(func(r *http.Router) {
+				r.Put("/posts/{post}", func(ctx *http.Context) error { return ctx.String("updated") })
+			})
+		}).
+		Create()
+	kernel := kernelFor(t, app)
+
+	preflight := request(t, kernel, "OPTIONS", "/api/posts/7", nil,
+		"Origin", "https://elsewhere.test", "Access-Control-Request-Method", "PUT")
+	assert.Equal(t, 204, preflight.status)
+	assert.Equal(t, []string{"*"}, preflight.headers["Access-Control-Allow-Origin"])
+	assert.Contains(t, preflight.headers["Access-Control-Allow-Methods"][0], "PUT")
+
+	put := request(t, kernel, "PUT", "/api/posts/7", nil, "Origin", "https://elsewhere.test")
+	assert.Equal(t, "updated", put.body)
+
+	// The web group answers no one else's preflight.
+	web := request(t, kernel, "OPTIONS", "/profile", nil,
+		"Origin", "https://elsewhere.test", "Access-Control-Request-Method", "PUT")
+	assert.Empty(t, web.headers["Access-Control-Allow-Origin"])
+}
+
+// CORS replaces the default policy rather than running after it: an
+// origin the new policy refuses must not keep the default's "*".
+func TestConfigureReplacesTheAPICORSPolicy(t *testing.T) {
+	build := func(shape func(*Middleware)) *http.Kernel {
+		app := Configure(t.TempDir()).
+			WithRouting(func(routing *Routing) {
+				routing.API(func(r *http.Router) {
+					r.Get("/posts", func(ctx *http.Context) error { return ctx.String("posts") })
+				})
+			}).
+			WithMiddleware(shape).
+			Create()
+		return kernelFor(t, app)
+	}
+
+	allowlisted := build(func(m *Middleware) {
+		m.CORS(httpmw.CORSConfig{
+			AllowOrigins: "https://app.example.test",
+			AllowMethods: "GET,OPTIONS",
+			AllowHeaders: "Origin,Accept",
+		})
+	})
+	allowed := request(t, allowlisted, "GET", "/api/posts", nil, "Origin", "https://app.example.test")
+	assert.Equal(t, []string{"https://app.example.test"}, allowed.headers["Access-Control-Allow-Origin"])
+	refused := request(t, allowlisted, "GET", "/api/posts", nil, "Origin", "https://evil.test")
+	assert.Empty(t, refused.headers["Access-Control-Allow-Origin"])
+
+	without := build(func(m *Middleware) { m.WithoutCORS() })
+	plain := request(t, without, "GET", "/api/posts", nil, "Origin", "https://app.example.test")
+	assert.Equal(t, "posts", plain.body)
+	assert.Empty(t, plain.headers["Access-Control-Allow-Origin"])
+	preflight := request(t, without, "OPTIONS", "/api/posts", nil,
+		"Origin", "https://app.example.test", "Access-Control-Request-Method", "GET")
+	assert.Empty(t, preflight.headers["Access-Control-Allow-Origin"])
+}

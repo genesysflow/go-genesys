@@ -48,6 +48,7 @@ func (f FieldRules) As(attribute string) FieldRules {
 // compiled is a Rules value resolved against its struct.
 type compiled struct {
 	rules      map[string]string
+	values     map[string]any // each field's value, under its client name
 	messages   map[string]string
 	attributes map[string]string
 }
@@ -62,6 +63,7 @@ func (rules Rules) compile(target any) compiled {
 
 	out := compiled{
 		rules:      make(map[string]string, len(rules)),
+		values:     make(map[string]any, len(rules)),
 		messages:   map[string]string{},
 		attributes: map[string]string{},
 	}
@@ -86,6 +88,7 @@ func (rules Rules) compile(target any) compiled {
 			}
 		}
 		out.rules[name] = strings.Join(tags, ",")
+		out.values[name] = field.field.Elem().Interface()
 		if field.attribute != "" {
 			out.attributes[name] = field.attribute
 		}
@@ -131,9 +134,10 @@ func clientName(field reflect.StructField) string {
 	return field.Name
 }
 
-// ValidateRules checks input - the request's values, keyed by the names
-// the client sent - against typed rules naming target's fields.
-func (v *Validator) ValidateRules(target any, input map[string]any, rules Rules) *ValidationResult {
+// ValidateRules checks target's fields against typed rules. Each field is
+// checked as the Go value it holds - an int stays an int - and its
+// failures are filed under the name the client sent it by.
+func (v *Validator) ValidateRules(target any, rules Rules) *ValidationResult {
 	c := rules.compile(target)
-	return v.WithOverrides(c.messages, c.attributes).ValidateMap(input, c.rules)
+	return v.WithOverrides(c.messages, c.attributes).ValidateMap(c.values, c.rules)
 }

@@ -44,23 +44,19 @@ func Register[T any]() {
 //
 //	queue.RegisterJobType(&jobs.PublishPost{})
 //
-// A pointer registers its element type, so workers decode a payload into
-// a fresh *PublishPost.
+// Workers decode a payload into a fresh pointer - *PublishPost - whether
+// a pointer or a value was registered: a value cannot be decoded into,
+// and the pointer has every method the value has.
 func RegisterJobType(job Job) {
 	if job == nil {
 		panic("queue: RegisterJobType needs a job value, as in &jobs.PublishPost{}")
 	}
 	t := reflect.TypeOf(job)
-	pointer := t.Kind() == reflect.Pointer
-	if pointer {
+	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
 	RegisterJob(nameForJob(job), func() Job {
-		instance := reflect.New(t)
-		if pointer {
-			return instance.Interface().(Job)
-		}
-		return instance.Elem().Interface().(Job)
+		return reflect.New(t).Interface().(Job)
 	})
 }
 

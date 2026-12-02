@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"strconv"
 	"strings"
@@ -127,6 +128,14 @@ func decodeStruct(cfg contracts.Config, prefix string, value reflect.Value, prob
 		target := value.Field(i)
 
 		if field.Type.Kind() == reflect.Struct && field.Type != durationType {
+			// A scalar where the section belongs - `mail: off` - would
+			// otherwise read as a section with nothing in it.
+			if raw := cfg.Get(key); !isEmpty(raw) {
+				if _, ok := raw.(map[string]any); !ok {
+					*problems = append(*problems, fmt.Sprintf("%s: %q is not a section of settings", key, fmt.Sprint(raw)))
+					continue
+				}
+			}
 			decodeStruct(cfg, key, target, problems)
 			continue
 		}
@@ -285,21 +294,33 @@ func numeric(raw any) string {
 func toDuration(raw any) (time.Duration, error) {
 	switch v := raw.(type) {
 	case int:
-		return time.Duration(v) * time.Second, nil
+		return secondsToDuration(float64(v), raw)
 	case int64:
-		return time.Duration(v) * time.Second, nil
+		return secondsToDuration(float64(v), raw)
 	case float64:
-		return time.Duration(v * float64(time.Second)), nil
+		return secondsToDuration(v, raw)
 	}
 	text := strings.TrimSpace(fmt.Sprint(raw))
-	if seconds, err := strconv.ParseInt(text, 10, 64); err == nil {
-		return time.Duration(seconds) * time.Second, nil
+	if seconds, err := strconv.ParseFloat(text, 64); err == nil {
+		return secondsToDuration(seconds, raw)
 	}
 	duration, err := time.ParseDuration(text)
 	if err != nil {
 		return 0, fmt.Errorf("%q is not a duration (30s, 5m, or a number of seconds)", text)
 	}
 	return duration, nil
+}
+
+// maxSeconds is the longest duration time.Duration holds, in seconds.
+const maxSeconds = float64(math.MaxInt64) / float64(time.Second)
+
+// secondsToDuration converts a number of seconds, refusing one too large
+// for a time.Duration rather than letting it wrap around to a negative.
+func secondsToDuration(seconds float64, raw any) (time.Duration, error) {
+	if math.IsNaN(seconds) || math.Abs(seconds) >= maxSeconds {
+		return 0, fmt.Errorf("%q seconds is longer than a duration can hold", fmt.Sprint(raw))
+	}
+	return time.Duration(seconds * float64(time.Second)), nil
 }
 
 // snakeCase turns a Go field name into a configuration key: URL is "url",

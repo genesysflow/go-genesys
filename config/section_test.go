@@ -110,3 +110,27 @@ func TestSectionRefusesANonStruct(t *testing.T) {
 	assert.Error(t, err)
 	assert.Panics(t, func() { config.MustSection[appSettings](config.New(), "app") })
 }
+
+func TestSectionRefusesAScalarWhereASectionBelongs(t *testing.T) {
+	cfg := loaded(map[string]any{"app": map[string]any{"name": "Blog", "mail": "off"}})
+	_, err := config.Section[appSettings](cfg, "app")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `app.mail: "off" is not a section of settings`)
+}
+
+func TestSectionRefusesADurationTooLongToHold(t *testing.T) {
+	type timing struct {
+		Grace time.Duration
+	}
+	for _, raw := range []any{"10000000000", int64(10000000000), 1e10} {
+		cfg := loaded(map[string]any{"app": map[string]any{"grace": raw}})
+		_, err := config.Section[timing](cfg, "app")
+		require.Error(t, err, raw)
+		assert.Contains(t, err.Error(), "longer than a duration can hold")
+	}
+
+	cfg := loaded(map[string]any{"app": map[string]any{"grace": "1.5"}})
+	settings, err := config.Section[timing](cfg, "app")
+	require.NoError(t, err)
+	assert.Equal(t, 1500*time.Millisecond, settings.Grace)
+}

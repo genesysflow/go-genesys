@@ -182,3 +182,22 @@ func TestCheckReportsStaleDescriptors(t *testing.T) {
 	assert.True(t, os.IsNotExist(err))
 	assert.NoError(t, modelgen.Check(dir))
 }
+
+// A model behind a build tag may not be compiled, and a descriptor naming
+// it would then not compile either: it is left out.
+func TestGenerateSkipsBuildConstrainedFiles(t *testing.T) {
+	dir := modelsDir(t, map[string]string{
+		"models.go": `package models
+import "github.com/genesysflow/go-genesys/database"
+type Report struct{ database.Model }`,
+		"pro.go": `//go:build pro
+
+package models
+import "github.com/genesysflow/go-genesys/database"
+type Invoice struct{ database.Model }`,
+	})
+	source, err := modelgen.Generate(dir)
+	require.NoError(t, err)
+	assert.Contains(t, string(source), "var Reports")
+	assert.NotContains(t, string(source), "Invoice")
+}

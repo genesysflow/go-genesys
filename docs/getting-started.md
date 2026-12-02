@@ -62,7 +62,7 @@ func main() {
 | `WithProviders(...)` | Registers your providers after the framework's. A configured framework provider (`&providers.DatabaseServiceProvider{Config: cfg}`) replaces its default. |
 | `WithAuth(users)` | Turns on the `web` session guard (and the `api` token guard) over your user model. |
 | `WithRouting(fn)` | `Web` routes run the web middleware group; `API` routes run the api group under `/api` (`APIPrefix` moves it); `Health` adds Laravel's `/up`; `Then` gets the bare router. |
-| `WithMiddleware(fn)` | `Append`/`Prepend`/`Use` shape the global stack; `Web`/`API` add to the groups; `ValidateCSRFTokens` protects forms; `PreRouting` runs before the router matches (`middleware.MethodOverride()`). |
+| `WithMiddleware(fn)` | `Append`/`Prepend`/`Use` shape the global stack; `Web`/`API` add to the groups; `ValidateCSRFTokens` protects forms; `CORS(config)` replaces the api group's cross-origin policy (any origin, no credentials, by default) and `WithoutCORS()` removes it; `PreRouting` runs before the router matches (`middleware.MethodOverride()`). |
 | `WithServer(fn)` | HTTP server settings, starting from `http.DefaultKernelConfig()`. |
 | `WithSchedule`, `WithSeeders`, `WithMigrations`, `BeforeMigrations` | What `schedule:*`, `db:seed` and `migrate` run. `make:migration` adds to the `WithMigrations` list for you. |
 | `WithCommands(...)`, `WithCobra(fn)` | Your console commands: `cli.Command` values, or raw Cobra commands. |

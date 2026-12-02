@@ -76,6 +76,7 @@ func (r *Routing) register(middleware *Middleware) func(*http.Router) {
 	web, api, then := slices.Clone(r.web), slices.Clone(r.api), slices.Clone(r.then)
 	apiPrefix, health := r.apiPrefix, r.health
 	webStack, apiStack := middleware.webStack(), middleware.apiStack()
+	preflights := middleware.answersPreflights()
 
 	return func(router *http.Router) {
 		if health != "" {
@@ -94,6 +95,16 @@ func (r *Routing) register(middleware *Middleware) func(*http.Router) {
 			router.Prefix(apiPrefix).Middleware(apiStack...).Group(func(group *http.Router) {
 				for _, routes := range api {
 					routes(group)
+				}
+
+				// A browser asks before a cross-origin PUT or a request
+				// with an Authorization header, with an OPTIONS request
+				// no route declares. Group middleware only runs once a
+				// route matches, so without this the preflight is
+				// answered 405 and the CORS policy never sees it. Routes
+				// that declare their own OPTIONS are matched first.
+				if preflights && apiPrefix != "" {
+					group.Options("/*", func(ctx *http.Context) error { return ctx.NoContent() })
 				}
 			})
 		}

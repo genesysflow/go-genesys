@@ -19,6 +19,11 @@ type PublishPost struct {
 	PostID int64 `json:"post_id"`
 }
 
+// JobName keeps the name payloads were queued under before WithJobs
+// registered the job by type, so a post still waiting in a queue is
+// published by an upgraded worker rather than stranded.
+func (j *PublishPost) JobName() string { return "posts.publish" }
+
 // Tries bounds the retries: a post that cannot be published after three
 // attempts needs a person, not a fourth attempt.
 func (j *PublishPost) Tries() int { return 3 }
