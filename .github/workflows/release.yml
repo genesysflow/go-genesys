@@ -56,10 +56,11 @@ jobs:
           notes=$(mktemp)
 
           # Point at this version's CHANGELOG section when it has one,
-          # e.g. "## [1.5.0] - 2026-12-02" -> #150---2026-12-02.
+          # e.g. "## [1.5.0] - 2026-12-02" -> #150---2026-12-02. GitHub's
+          # heading IDs keep only letters, digits, "-" and "_".
           date=$(grep -m1 -oP "^## \[\Q$version\E\] - \K\d{4}-\d{2}-\d{2}" CHANGELOG.md || true)
           if [ -n "$date" ]; then
-            anchor="${version//./}---$date"
+            anchor=$(printf '%s---%s' "$version" "$date" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')
             printf 'See the [%s section of CHANGELOG.md](%s/%s/blob/%s/CHANGELOG.md#%s) for the full account of what changed and what callers need to adjust.\n\n' \
               "$version" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$TAG" "$anchor" >> "$notes"
           fi
