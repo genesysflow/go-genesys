@@ -64,7 +64,7 @@ jobs:
         run: go test -race -count=1 ./...
 
       - name: Benchmark smoke
-        run: go test -run XXX -bench . -benchtime=1x ./query/ ./database/
+        run: go test -run XXX -bench . -benchtime=1x ./query/ ./database/ ./http/
 
   vulncheck:
     runs-on: ubuntu-latest

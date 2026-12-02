@@ -2,7 +2,6 @@ package http
 
 import (
 	"fmt"
-	"sync"
 
 	"github.com/genesysflow/go-genesys/container"
 	"github.com/genesysflow/go-genesys/contracts"
@@ -19,19 +18,15 @@ type Context struct {
 	response *Response
 	app      contracts.Application
 	fiberCtx fiber.Ctx
-	store    sync.Map
+	store    valueStore
+	route    *Route
 	aborted  bool
 	next     func() error
 }
 
 // NewContext creates a new Context.
 func NewContext(fiberCtx fiber.Ctx, app contracts.Application) *Context {
-	return &Context{
-		request:  NewRequest(fiberCtx),
-		response: NewResponse(fiberCtx),
-		app:      app,
-		fiberCtx: fiberCtx,
-	}
+	return &newRequestState(fiberCtx, app).ctx
 }
 
 // Request returns the HTTP request.
@@ -125,13 +120,12 @@ func (c *Context) Validate(v any) error {
 
 // Get retrieves a value from the context store.
 func (c *Context) Get(key string) any {
-	value, _ := c.store.Load(key)
-	return value
+	return c.store.get(key)
 }
 
 // Set stores a value in the context store.
 func (c *Context) Set(key string, value any) {
-	c.store.Store(key, value)
+	c.store.set(key, value)
 }
 
 // SetNext sets the next handler function for middleware.
