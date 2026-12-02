@@ -231,3 +231,26 @@ func TestFailedLegacyDeleteKeepsCurrentSession(t *testing.T) {
 		})
 	}
 }
+
+// A save that stores the session but cannot retire its bare entry must say
+// so, and retry on the next save, rather than report a finished move.
+func TestFailedRetireIsReportedAndRetried(t *testing.T) {
+	for name, storage := range legacyStorages(t) {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, storage.Set("old-session", encodeV3Payload(t, map[any]any{"user_id": 42}), time.Hour))
+			faulty := &failingDelete{Storage: storage, key: "old-session"}
+			manager := session.NewManager(session.Config{CookieName: "sid", CustomStorage: faulty})
+			store := manager.Store()
+
+			_, err := store.Storage.Get("session:old-session")
+			require.NoError(t, err)
+			require.Error(t, store.Storage.Set("session:old-session", []byte("saved"), time.Hour))
+
+			faulty.key = ""
+			require.NoError(t, store.Storage.Set("session:old-session", []byte("saved"), time.Hour))
+			old, err := storage.Get("old-session")
+			require.NoError(t, err)
+			assert.Nil(t, old, "the next save should retire the bare entry")
+		})
+	}
+}

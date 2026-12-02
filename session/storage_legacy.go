@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/gob"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -84,9 +85,10 @@ func (s *legacyPayloadStorage) SetWithContext(ctx context.Context, key string, v
 	}
 	if _, ok := s.migrating.LoadAndDelete(key); ok {
 		if err := s.deleteLegacy(ctx, key); err != nil {
-			// The session itself is stored; retire the bare entry on the
-			// next save instead of failing this one.
+			// The session is stored, but the old copy could come back
+			// through the fallback: report it, and retry on the next save.
 			s.migrating.Store(key, struct{}{})
+			return fmt.Errorf("session: retire pre-v3.7.0 entry: %w", err)
 		}
 	}
 	return nil
