@@ -63,6 +63,12 @@ func Trace(provider trace.TracerProvider) http.MiddlewareFunc {
 
 		err := next()
 		finished = true
+		// A browser's validation failure becomes a redirect back to its
+		// form; render it now, so the span records the status the client
+		// gets rather than the 422 the error stands for.
+		if handled, presentErr := http.PresentValidationFailure(ctx, err); handled {
+			err = presentErr
+		}
 
 		// As for the request log: an error returned down the chain is
 		// rendered after this returns, so its status is the one the error

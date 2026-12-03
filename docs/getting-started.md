@@ -104,6 +104,7 @@ No endpoint, no tracing: the same build runs with and without a
 collector. Any `trace.TracerProvider` works in place of `otlp.FromEnv`.
 None is installed globally. Spans record SQL statements but not their
 bound values (a literal written into raw SQL is part of the statement),
+a failed statement by its error's type rather than the driver's message,
 and URL paths but not query strings or bodies.
 
 ## Application lifecycle

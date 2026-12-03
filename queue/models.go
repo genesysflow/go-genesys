@@ -211,6 +211,24 @@ func taggedWithin(t reflect.Type, depth int) string {
 	return ""
 }
 
+// withoutModels is the job with its `queue:"model"` fields cleared, for
+// encoding: storeModels puts the keys in their place, so a model's own
+// encoding - a relation that cycles, a field JSON cannot hold - never
+// matters.
+func withoutModels(job Job) any {
+	fields, err := modelFieldsOf(reflect.TypeOf(job))
+	if err != nil || len(fields) == 0 {
+		return job
+	}
+	value := reflect.Indirect(reflect.ValueOf(job))
+	copied := reflect.New(value.Type())
+	copied.Elem().Set(value)
+	for _, field := range fields {
+		copied.Elem().FieldByIndex(field.index).SetZero()
+	}
+	return copied.Interface()
+}
+
 // storeModels replaces each model in a job's JSON with its primary key.
 func storeModels(job Job, data []byte) ([]byte, error) {
 	fields, err := modelFieldsOf(reflect.TypeOf(job))

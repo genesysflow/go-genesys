@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/genesysflow/go-genesys/contracts"
-	"github.com/genesysflow/go-genesys/telemetry"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -547,7 +546,7 @@ func (c *Connection) QueryContext(ctx context.Context, sqlQuery string, bindings
 	start := time.Now()
 	rows, err := c.readDB().QueryContext(ctx, sqlQuery, bindings...)
 	c.fireQueryEvent(sqlQuery, bindings, start, err)
-	telemetry.End(span, err)
+	endQuery(span, err)
 	return rows, err
 }
 
@@ -565,7 +564,7 @@ func (c *Connection) QueryRowContext(ctx context.Context, sqlQuery string, bindi
 	start := time.Now()
 	row := c.readDB().QueryRowContext(ctx, sqlQuery, bindings...)
 	c.fireQueryEvent(sqlQuery, bindings, start, row.Err())
-	telemetry.End(span, row.Err())
+	endQuery(span, row.Err())
 	return row
 }
 
@@ -589,7 +588,7 @@ func (c *Connection) ExecContext(ctx context.Context, sqlQuery string, bindings 
 	start := time.Now()
 	result, err := c.db.ExecContext(ctx, sqlQuery, bindings...)
 	c.fireQueryEvent(sqlQuery, bindings, start, err)
-	telemetry.End(span, err)
+	endQuery(span, err)
 	return result, err
 }
 
@@ -711,7 +710,7 @@ func (t *Transaction) Query(sqlQuery string, bindings ...any) (*sql.Rows, error)
 func (t *Transaction) QueryContext(ctx context.Context, sqlQuery string, bindings ...any) (*sql.Rows, error) {
 	ctx, span := t.startQuery(ctx, sqlQuery)
 	rows, err := t.tx.QueryContext(ctx, sqlQuery, bindings...)
-	telemetry.End(span, err)
+	endQuery(span, err)
 	return rows, err
 }
 
@@ -724,7 +723,7 @@ func (t *Transaction) QueryRow(sqlQuery string, bindings ...any) *sql.Row {
 func (t *Transaction) QueryRowContext(ctx context.Context, sqlQuery string, bindings ...any) *sql.Row {
 	ctx, span := t.startQuery(ctx, sqlQuery)
 	row := t.tx.QueryRowContext(ctx, sqlQuery, bindings...)
-	telemetry.End(span, row.Err())
+	endQuery(span, row.Err())
 	return row
 }
 
@@ -737,7 +736,7 @@ func (t *Transaction) Exec(sqlQuery string, bindings ...any) (sql.Result, error)
 func (t *Transaction) ExecContext(ctx context.Context, sqlQuery string, bindings ...any) (sql.Result, error) {
 	ctx, span := t.startQuery(ctx, sqlQuery)
 	result, err := t.tx.ExecContext(ctx, sqlQuery, bindings...)
-	telemetry.End(span, err)
+	endQuery(span, err)
 	return result, err
 }
 

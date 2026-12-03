@@ -106,9 +106,14 @@ All notable changes to Go-Genesys are documented here. The format follows
   `telemetry/otlp` exports over OTLP/HTTP from the standard `OTEL_*`
   variables and stays off while no endpoint is set. The core packages use
   only the OpenTelemetry API, and no global provider is installed. Spans
-  record SQL statements but not their bound values, and an outgoing
-  call's host and path but not its query string, which is also cut from
-  the errors they record.
+  record SQL statements but not their bound values (a literal written
+  into raw SQL is part of the statement), a failed statement by its
+  error's type rather than the driver's message, and an outgoing call's
+  host and path but not its query string, which is also cut from the
+  errors they record. A browser's validation failure is recorded with the
+  redirect it gets: `middleware.Trace` renders it, through the newly
+  exported `http.PresentValidationFailure`, so middleware outside `Trace`
+  sees the response rather than the error.
   `middleware.Trace(provider)` traces a router built without the builder.
 - **`validation.Sometimes[T]`** tells a field a PATCH left out from one
   sent empty or `null`: typed rules run only on a field that was sent.

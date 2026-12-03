@@ -60,7 +60,13 @@ func startBackground(app contracts.Application, work []func()) {
 		actual, loaded := backgrounds.LoadOrStore(app, created)
 		tracker = actual.(*backgroundWork)
 		if !loaded {
-			app.Terminating(func(app contracts.Application) { WaitForBackground(context.Background(), app) })
+			if withContext, ok := app.(interface {
+				TerminatingContext(func(context.Context, contracts.Application))
+			}); ok {
+				withContext.TerminatingContext(WaitForBackground)
+			} else {
+				app.Terminating(func(app contracts.Application) { WaitForBackground(context.Background(), app) })
+			}
 		}
 		tracker.wg.Add(len(work))
 	}

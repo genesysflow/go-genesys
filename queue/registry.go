@@ -109,7 +109,7 @@ type payload struct {
 func marshalJob(job Job) (name string, body []byte, err error) {
 	job, ctx := unwrap(job)
 	name = nameForJob(job)
-	data, err := json.Marshal(job)
+	data, err := json.Marshal(withoutModels(job))
 	if err != nil {
 		return "", nil, fmt.Errorf("queue: cannot serialize job %s: %w", name, err)
 	}

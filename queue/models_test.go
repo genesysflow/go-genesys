@@ -313,3 +313,31 @@ func TestModelFieldsRefuseWhatJSONWouldEncodeDifferently(t *testing.T) {
 	assert.PanicsWithError(t, `queue: objectKeyed.Row is tagged queue:"model" but pointKeyed's key, a queue_test.pointKey, encodes as a JSON object`,
 		func() { queue.RegisterJobType(&objectKeyed{}) })
 }
+
+// threadedPost points back at itself: encoding it whole never ends.
+type threadedPost struct {
+	database.Model
+	Title  string        `db:"title"`
+	Parent *threadedPost `db:"-" json:"parent"`
+}
+
+func (threadedPost) TableName() string { return "queued_posts" }
+
+type replyTo struct {
+	Post *threadedPost `json:"post" queue:"model"`
+}
+
+func (replyTo) Handle() error { return nil }
+
+// Only the key is encoded, so a model JSON could not encode whole -
+// a relation that cycles - still dispatches.
+func TestModelFieldsEncodeOnlyTheKey(t *testing.T) {
+	setupQueuedPosts(t)
+	post := &threadedPost{Title: "Loop"}
+	require.NoError(t, database.Create(post))
+	post.Parent = post
+
+	memory := queue.NewMemoryQueue()
+	require.NoError(t, memory.Push(&replyTo{Post: post}))
+	assert.Equal(t, map[string]any{"post": float64(post.ID)}, payloadOf(t, memory))
+}

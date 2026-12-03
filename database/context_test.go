@@ -14,6 +14,8 @@ import (
 	"github.com/genesysflow/go-genesys/query"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 func cancelled() context.Context {
@@ -265,4 +267,37 @@ func TestFindByTypeWithoutADatabase(t *testing.T) {
 
 	_, err := database.FindByType(context.Background(), reflect.TypeFor[Ledger](), 1)
 	assert.ErrorContains(t, err, "no default manager")
+}
+
+// A failed statement's span records the failure's type, not the driver's
+// message, which can quote a row's values.
+func TestQuerySpansLeaveDriverMessagesOut(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	ctx, parent := provider.Tracer("test").Start(context.Background(), "request")
+	defer parent.End()
+
+	manager := database.NewManager(database.Config{
+		Default:     "main",
+		Connections: map[string]database.ConnectionConfig{"main": {Driver: "sqlite", Database: ":memory:"}},
+	})
+	t.Cleanup(func() { manager.Close() })
+	_, err := manager.Connection("").ExecContext(ctx, "DELETE FROM secret_ledger")
+	require.ErrorContains(t, err, "secret_ledger", "the caller gets the driver's message")
+
+	spans := recorder.Ended()
+	require.Len(t, spans, 1)
+	assert.Equal(t, "query failed", spans[0].Status().Description)
+	for _, event := range spans[0].Events() {
+		for _, attr := range event.Attributes {
+			assert.NotContains(t, attr.Value.String(), "secret_ledger")
+		}
+	}
+	var errorType string
+	for _, attr := range spans[0].Attributes() {
+		if attr.Key == "error.type" {
+			errorType = attr.Value.AsString()
+		}
+	}
+	assert.NotEmpty(t, errorType)
 }

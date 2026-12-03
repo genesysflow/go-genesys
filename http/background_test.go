@@ -104,3 +104,25 @@ func TestWaitForBackgroundStopsAtTheDeadline(t *testing.T) {
 	genhttp.WaitForBackground(context.Background(), app)
 	assert.Less(t, time.Since(start), time.Second, "a second wait returns at once")
 }
+
+// Terminating with a deadline bounds the wait for background work, with
+// no server shutdown in front of it.
+func TestTerminateWithContextBoundsTheBackgroundWait(t *testing.T) {
+	app := foundation.New()
+	require.NoError(t, app.Boot())
+	k := genhttp.NewKernel(app, genhttp.KernelConfig{DisableStartupMessage: true})
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	k.GET("/slow", func(ctx *genhttp.Context) error {
+		ctx.Background(func(context.Context) error { <-release; return nil })
+		return ctx.String("ok")
+	})
+	_, err := k.Fiber().Test(httptest.NewRequest("GET", "/slow", nil), fiber.TestConfig{Timeout: 0})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_ = app.TerminateWithContext(ctx)
+	assert.Less(t, time.Since(start), 5*time.Second, "not the 30s grace")
+}
