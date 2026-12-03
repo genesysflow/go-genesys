@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/genesysflow/go-genesys/clock"
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/extractors"
 	"github.com/gofiber/fiber/v3/middleware/session"
@@ -211,7 +212,7 @@ func (m *Manager) Get(c fiber.Ctx) (*Session, error) {
 		data:      make(map[string]any),
 		oldFlash:  make(map[string]any),
 		newFlash:  make(map[string]any),
-		createdAt: time.Now(),
+		createdAt: clock.Now(),
 	}
 
 	// Data flashed on the previous request is visible for this request only.
@@ -505,7 +506,7 @@ func (s *Session) CreatedAt() time.Time {
 func (s *Session) LastActivity() time.Time {
 	// For now, return current time
 	// A full implementation would track this
-	return time.Now()
+	return clock.Now()
 }
 
 // Driver is the interface for session storage drivers.

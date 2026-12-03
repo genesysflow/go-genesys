@@ -78,6 +78,72 @@ All notable changes to Go-Genesys are documented here. The format follows
   strings, reporting only what it can prove. It adds
   `golang.org/x/tools` as a dependency of the CLI (no runtime package
   imports it).
+- **Context through the framework.** A request's context
+  (`ctx.Context()`) now reaches the work it starts, so a deadline
+  (`middleware.Timeout`, a job's `Timeout`) stops it:
+  - **ORM:** `database.Context(ctx)` in place of a `*TxScope`, and
+    `ModelQuery.WithContext`/`Builder.WithContext`. Eager loads, chunks,
+    pivots and writes all inherit the context.
+  - **Transactions:** `database.InTransaction(ctx, fn)`
+    (`InTransactionOn` for a named connection) carries its transaction in
+    the context, so every query made with that context joins it. A nested
+    call joins the outer transaction.
+  - **HTTP client:** `client.New().WithContext(ctx)`; a retry stops
+    waiting when the context ends.
+  - **Queue:** `queue.Dispatch(ctx, q, job)`/`DispatchLater`, and jobs
+    implementing `HandleContext(ctx)`. A chain whose first link, or a
+    batch member, is given a context with `queue.WithContext` runs under
+    it. `queue:work` stops taking jobs on shutdown without cancelling the
+    ones in flight.
+- **OpenTelemetry tracing.** `WithTracing(otlp.FromEnv)` traces:
+  - every request that reaches a route or a `Fallback`: a server span
+    named after the route, continuing an incoming `traceparent`;
+  - its queries, outgoing HTTP calls (which carry `traceparent` on) and
+    jobs;
+  - each job `queue:work` runs, as a child of the request that
+    dispatched it;
+  - each console command.
+  `telemetry/otlp` exports over OTLP/HTTP from the standard `OTEL_*`
+  variables and stays off while no endpoint is set. The core packages use
+  only the OpenTelemetry API, and no global provider is installed. Spans
+  record SQL statements but not their bound values, and an outgoing
+  call's host and path but not its query string, which is also cut from
+  the errors they record.
+  `middleware.Trace(provider)` traces a router built without the builder.
+- **`validation.Sometimes[T]`** tells a field a PATCH left out from one
+  sent empty or `null`: typed rules run only on a field that was sent.
+  It binds from JSON, forms and query strings, pointer types included. A
+  `validate` tag on a `Sometimes` field is refused, since tags cannot
+  tell the difference.
+- **Queued jobs store models by key.** A job field tagged
+  `queue:"model"` is serialized as the model's primary key and reloaded
+  when the job runs, the way Laravel's `SerializesModels` does. A model
+  deleted in between fails the job (or chain link) at once; a failed
+  lookup is retried. Lookups run within the job's timeout, a budget of
+  their own before the handler's. Payloads holding the whole model still
+  load. A misplaced tag - on a field that is not a named pointer to a
+  model, inside an embedded struct, or in a job with its own
+  `MarshalJSON` - panics at `RegisterJob`. Keys come back as the model's
+  key type, so binary and UUID keys find their rows.
+- **`clock`**: `clock.Now()` is the time the framework reads for
+  timestamps, cache expiries, signed URLs, sessions, tokens and delayed
+  jobs. `clock.Freeze(t)` stops it for a test, and `Travel`/`TravelTo`
+  move it.
+- **`task.Run(ctx, fns...)`** runs functions concurrently. The first
+  error cancels the rest, and a panic comes back as a `*task.PanicError`.
+  **`ctx.Background(fn)`** runs work after the response has been sent, on
+  a context that outlives the request, traced as a span of its own. The
+  application waits for it (`http.BackgroundGrace`, 30s) when it
+  terminates, before it flushes its traces;
+  `http.WaitForBackground(ctx, app)` waits for it elsewhere.
+- **SES and Resend mail drivers.** `driver: ses` sends raw MIME through
+  Amazon SES v2 with the standard AWS configuration (`mail.ses_region`
+  optional). `driver: resend` posts to Resend's API with
+  `mail.resend_key`. Both are also available directly as
+  `mail.NewSESMailer` and `mail.NewResendMailer`. This adds
+  `github.com/aws/aws-sdk-go-v2/service/sesv2` as a dependency.
+- **`genesys new` writes `AGENTS.md`**, with notes for coding agents:
+  the project's commands, its conventions and its layout.
 
 ### Changed
 
@@ -104,6 +170,19 @@ All notable changes to Go-Genesys are documented here. The format follows
   `OPTIONS` request carrying `Origin` and `Access-Control-Request-Method`.
   Any other `OPTIONS` request reaches the route that declares it, where it
   was answered 204 before the route ran.
+- **`http.BindModel` and `BindModelBy` run under the request's
+  context**, and they now return an error naming the route when it has no
+  such parameter, where they answered 404.
+- **A graceful shutdown stops the server first.** `serve` now stops
+  taking requests and lets those in flight finish, waits for their
+  background work, and only then terminates the application, all within
+  the one shutdown deadline. It used to terminate the application -
+  closing the database, say - while requests were still being served.
+- Query listeners now hear of `QueryRowContext` statements, with the
+  error a statement failed with at once.
+- Timestamps, soft deletes, cache, session and token expiries, signed
+  URLs and the queue drivers' delays now read `clock.Now()`, which is the
+  real time unless a test freezes it.
 
 ## [1.5.0] - 2026-12-02
 

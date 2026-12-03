@@ -396,6 +396,41 @@ pivot and lazy-load helpers use the `AttachScoped`/`LoadScoped` style
 variants. Without a scope, helpers use the default connection exactly
 as before.
 
+## Context and cancellation
+
+Pass the request's context to the ORM and its deadline stops the
+query - `middleware.Timeout` sets one. Fiber does not cancel a request's
+context when the client disconnects. `database.Context(ctx)` is a scope, so it
+goes wherever a `tx` does:
+
+```go
+posts, err := models.Posts.Query(database.Context(ctx.Context())).Latest().Get()
+err = database.Create(post, database.Context(ctx.Context()))
+
+// or on a query already built
+posts, err = database.Query[Post]().WithContext(ctx.Context()).Get()
+```
+
+Eager loads, chunks and pivot queries made from that query use the
+same context, as does `LoadScoped` given the same scope, and with tracing on (`WithTracing`) each statement
+is a span under the request.
+
+`InTransaction` carries its transaction in the context instead of a
+scope, so a helper that only takes a `context.Context` still joins it:
+
+```go
+err := database.InTransaction(ctx.Context(), func(ctx context.Context) error {
+    if err := database.Create(order, database.Context(ctx)); err != nil {
+        return err // rolls back
+    }
+    return chargeCard(ctx, order) // its queries join the transaction too
+})
+```
+
+An `InTransaction` inside another, on the same connection, joins the
+outer one. `InTransactionOn(ctx, "ledger", fn)` uses a named
+connection; queries on other connections are not part of it.
+
 ## FirstOrCreate / UpdateOrCreate
 
 ```go

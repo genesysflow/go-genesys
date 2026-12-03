@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/genesysflow/go-genesys/clock"
 )
 
 type item struct {
@@ -12,7 +14,7 @@ type item struct {
 }
 
 func (i item) expired() bool {
-	return !i.expiresAt.IsZero() && time.Now().After(i.expiresAt)
+	return !i.expiresAt.IsZero() && clock.Now().After(i.expiresAt)
 }
 
 // MemoryStore is an in-memory cache store.
@@ -128,7 +130,7 @@ func (s *MemoryStore) Hit(key string, window time.Duration) (int64, error) {
 	}
 	it.value = n + 1
 	if it.expiresAt.IsZero() && window > 0 {
-		it.expiresAt = time.Now().Add(window)
+		it.expiresAt = clock.Now().Add(window)
 	}
 	s.items[key] = it
 	return n + 1, nil
@@ -170,7 +172,7 @@ func (s *MemoryStore) Flush() error {
 func newItem(value any, ttl time.Duration) item {
 	it := item{value: value}
 	if ttl > 0 {
-		it.expiresAt = time.Now().Add(ttl)
+		it.expiresAt = clock.Now().Add(ttl)
 	}
 	return it
 }

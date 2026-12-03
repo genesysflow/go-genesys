@@ -7,6 +7,10 @@ import (
 	"time"
 
 	"github.com/genesysflow/go-genesys/cache"
+	"github.com/genesysflow/go-genesys/telemetry"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Worker processes jobs popped from a queue driver.
@@ -40,6 +44,11 @@ type Worker struct {
 	// context; plain Handle() jobs are abandoned to finish in the
 	// background while the worker moves on.
 	Timeout time.Duration
+
+	// TracerProvider, when set, records a span for each job - a child of
+	// the request that dispatched it, when that request was traced (see
+	// Dispatch). genesys.Configure().WithTracing sets it for queue:work.
+	TracerProvider trace.TracerProvider
 
 	// OnError, when set, is called with processing errors (job failures
 	// and infrastructure errors) so callers can log them.
@@ -82,7 +91,7 @@ func (w *Worker) Run(ctx context.Context) error {
 			return ErrRestartRequested
 		}
 
-		processed, err := w.RunOnce()
+		processed, err := w.RunOnceContext(ctx)
 		if err != nil {
 			w.report(err)
 		}
@@ -100,6 +109,13 @@ func (w *Worker) Run(ctx context.Context) error {
 // processed; job failures are handled (release or fail) and reported via
 // OnError, not returned.
 func (w *Worker) RunOnce() (bool, error) {
+	return w.RunOnceContext(context.Background())
+}
+
+// RunOnceContext is RunOnce with the job run under ctx's values. The
+// worker shutting down - ctx being cancelled - does not cancel the job
+// in flight; its timeout, when it has one, does.
+func (w *Worker) RunOnceContext(ctx context.Context) (bool, error) {
 	reserved, err := w.pop()
 	if err != nil {
 		return false, err
@@ -108,7 +124,7 @@ func (w *Worker) RunOnce() (bool, error) {
 		return false, nil
 	}
 
-	job, _, err := unmarshalJob(reserved.Payload)
+	job, envelope, pending, err := decodeEnvelope(reserved.Payload)
 	if err != nil {
 		// Unresolvable payloads can never succeed: fail them immediately.
 		if failErr := w.driver.Fail(reserved, err); failErr != nil {
@@ -124,7 +140,35 @@ func (w *Worker) RunOnce() (bool, error) {
 		aware.SetQueue(w.driver)
 	}
 
-	if jobErr := w.runJob(job); jobErr != nil {
+	jobCtx := context.WithoutCancel(ctx)
+	if len(envelope.Trace) > 0 {
+		jobCtx = telemetry.Extract(jobCtx, propagation.MapCarrier(envelope.Trace))
+	}
+	jobCtx, span := telemetry.StartRoot(jobCtx, w.TracerProvider, "queue.process "+envelope.Job, trace.SpanKindConsumer,
+		attribute.String("messaging.system", "genesys"),
+		attribute.String("messaging.operation.type", "process"),
+		attribute.String("genesys.queue.job", envelope.Job),
+		attribute.Int("messaging.delivery.attempt", reserved.Attempts),
+	)
+
+	if err := w.loadModels(jobCtx, envelope.Job, job, pending); err != nil {
+		telemetry.End(span, err)
+		w.report(err)
+		if errors.Is(err, errLoadingModel) && reserved.Attempts < w.triesFor(job) {
+			// The payload is fine; the database was not. Try again later.
+			return true, w.driver.Release(reserved, w.backoffFor(job))
+		}
+		// The model is gone, or will not load: no attempt can succeed.
+		if failErr := w.driver.Fail(reserved, err); failErr != nil {
+			return true, failErr
+		}
+		return true, nil
+	}
+
+	jobErr := w.runJob(jobCtx, job)
+	telemetry.End(span, jobErr)
+
+	if jobErr != nil {
 		if errors.Is(jobErr, ErrOverlapping) {
 			// Blocked by a running sibling, not failed: put it back
 			// without consuming an attempt.
@@ -133,7 +177,9 @@ func (w *Worker) RunOnce() (bool, error) {
 			return true, w.driver.Release(reserved, w.backoffFor(job))
 		}
 		w.report(fmt.Errorf("queue: job %s failed (attempt %d): %w", reserved.Name, reserved.Attempts, jobErr))
-		if reserved.Attempts >= w.triesFor(job) {
+		// A chain link or batch member whose model was deleted: no
+		// attempt can succeed.
+		if reserved.Attempts >= w.triesFor(job) || errors.Is(jobErr, errModelMissing) {
 			notifySettled(job, jobErr, false)
 			if err := w.driver.Fail(reserved, jobErr); err != nil {
 				return true, err
@@ -220,6 +266,20 @@ func (w *Worker) timeoutFor(job Job) time.Duration {
 	return w.Timeout
 }
 
+// loadModels loads the models a job holds by key, within the job's
+// timeout - a budget of its own, before the one its handler gets.
+func (w *Worker) loadModels(ctx context.Context, name string, job Job, pending []pendingModel) error {
+	if len(pending) == 0 {
+		return nil
+	}
+	if timeout := w.timeoutFor(job); timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	return loadJobModels(ctx, name, job, pending)
+}
+
 func (w *Worker) report(err error) {
 	if w.OnError != nil {
 		w.OnError(err)
@@ -234,15 +294,15 @@ var ErrTimeout = fmt.Errorf("queue: job timed out")
 // jobs get the deadline through their context; plain jobs are run in a
 // goroutine and abandoned when the deadline passes (Go cannot kill a
 // goroutine), so long-running plain jobs should implement ContextJob.
-func runWithTimeout(job Job, timeout time.Duration) error {
+func runWithTimeout(ctx context.Context, job Job, timeout time.Duration) error {
 	if timeout <= 0 {
 		if aware, ok := job.(ContextJob); ok {
-			return safeHandleContext(aware, context.Background())
+			return safeHandleContext(aware, ctx)
 		}
 		return safeHandle(job)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	done := make(chan error, 1)

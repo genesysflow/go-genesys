@@ -115,6 +115,7 @@ func createProject(name, moduleName string) error {
 		".env.example":                          "env.tmpl",
 		".gitignore":                            "gitignore.tmpl",
 		"README.md":                             "readme.md.tmpl",
+		"AGENTS.md":                             "agents.md.tmpl",
 		"config/app.yaml":                       "config_app.yaml.tmpl",
 		"config/logging.yaml":                   "config_logging.yaml.tmpl",
 		"config/session.yaml":                   "config_session.yaml.tmpl",

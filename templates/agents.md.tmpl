@@ -1,0 +1,57 @@
+# {{.Name}}: notes for coding agents
+
+A Go web application on the Go-Genesys framework, which follows Laravel's
+shape: `bootstrap/app.go` configures the application with
+`genesys.Configure(...)`, routes live in `routes/web.go` and `routes/api.go`,
+and `go run . <command>` is the application's `artisan`.
+
+## Commands
+
+```bash
+go run . serve            # the development server, http://localhost:3000
+go run . --help           # every command: make:*, migrate, queue:work, route:list...
+go run . route:list       # the routes and their names
+go test ./...             # the tests
+go vet ./... && genesys vet ./...   # genesys vet checks route, view, column and config names
+genesys models ./app/models          # regenerate the typed table descriptors after changing a model
+```
+
+Run `go test ./...` and `genesys vet ./...` before calling a change done.
+
+## Conventions
+
+Prefer the checked APIs over strings - a misspelt name is then a compile
+error or a boot failure rather than a bug in production:
+
+- **Validation:** typed rules on a form request,
+  `validation.Field(&r.Title, rule.Required(), rule.Between(3, 120))`, read
+  with `http.ValidateRequest[StorePostRequest](ctx)`. Use
+  `validation.Sometimes[T]` for a field a PATCH may leave out.
+- **Authorization:** name the policy method, not a string:
+  `auth.Authorize((*policies.PostPolicy).Update, "post")` on a route,
+  `auth.Allows(ctx, (*policies.PostPolicy).Update, post)` in a handler.
+- **Queries:** the generated descriptors,
+  `models.Posts.Query().Where(models.Posts.Slug, slug).With(models.Posts.Author)`.
+- **Configuration:** typed sections, `config.Bind[settings.App]("app")`,
+  resolved with `container.MustResolve[*settings.App](app)`.
+- **Route models:** `http.BindModel[models.Post](ctx, "post")` loads the
+  model or answers 404.
+
+Pass the request's context down, so a timeout stops the work and tracing
+follows it: `database.Context(ctx.Context())` for the ORM,
+`client.New().WithContext(ctx.Context())` for HTTP calls, and
+`queue.Dispatch(ctx.Context(), q, job)` for jobs. Never hand the
+`*http.Context` itself to a goroutine; use `ctx.Background(fn)` for work
+after the response, or dispatch a job.
+
+In tests, `clock.Freeze(t)` stops the framework's clock and `Travel` moves
+it, so timestamps, expiries and delayed jobs can be tested without waiting.
+
+## Layout
+
+- `app/` - controllers, models, policies, requests, jobs, providers
+- `bootstrap/app.go` - the application's configuration
+- `config/` - YAML settings; `${VAR:-default}` reads `.env`
+- `database/migrations/` - migrations, registered in `migrations.go`
+- `resources/views/` - templates
+- `routes/` - `web.go` (sessions, CSRF) and `api.go` (under `/api`, CORS)

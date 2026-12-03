@@ -11,6 +11,7 @@ import (
 	"github.com/genesysflow/go-genesys/http"
 	"github.com/genesysflow/go-genesys/http/middleware"
 	"github.com/genesysflow/go-genesys/providers"
+	"github.com/genesysflow/go-genesys/telemetry"
 	"github.com/spf13/cobra"
 )
 
@@ -20,9 +21,10 @@ func ServeCommand(app contracts.Application) *cobra.Command {
 	var host string
 
 	cmd := &cobra.Command{
-		Use:   "serve",
-		Short: "Run the development server",
-		Long:  `Start the development server for your application.`,
+		Use:         "serve",
+		Annotations: map[string]string{telemetry.Untraced: "true"},
+		Short:       "Run the development server",
+		Long:        `Start the development server for your application.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runServer(app, host, port)
 		},

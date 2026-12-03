@@ -28,6 +28,7 @@
 package genesys
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -35,6 +36,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/genesysflow/go-genesys/auth"
 	"github.com/genesysflow/go-genesys/config"
@@ -47,10 +49,12 @@ import (
 	"github.com/genesysflow/go-genesys/events"
 	"github.com/genesysflow/go-genesys/foundation"
 	"github.com/genesysflow/go-genesys/http"
+	httpmw "github.com/genesysflow/go-genesys/http/middleware"
 	"github.com/genesysflow/go-genesys/providers"
 	"github.com/genesysflow/go-genesys/queue"
 	"github.com/genesysflow/go-genesys/schedule"
 	"github.com/spf13/cobra"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Builder configures an application before it is created. Start one with
@@ -78,6 +82,8 @@ type Builder struct {
 	name     string
 	short    string
 	long     string
+
+	tracing func(contracts.Application) (trace.TracerProvider, error)
 
 	booted []func(contracts.Application)
 }
@@ -219,6 +225,25 @@ func (b *Builder) WithConfig(sections ...config.Binding) *Builder {
 	return b
 }
 
+// WithTracing traces the application with the provider setup returns -
+// typically otlp.FromEnv, which exports over OTLP to the endpoint
+// OTEL_EXPORTER_OTLP_ENDPOINT names:
+//
+//	WithTracing(otlp.FromEnv)
+//
+// Every request that reaches a route, or a Fallback, gets a span (one
+// that matches nothing falls through to Fiber's 404 untraced), and the
+// queries, outgoing HTTP calls and jobs it makes under ctx.Context() are
+// its children; queue:work traces each job, as a child of the request
+// that dispatched it, and every console command gets a span of its own. setup runs once the
+// configuration has loaded; a nil provider leaves tracing off, and an
+// error stops Create. A provider with a Shutdown method is flushed when
+// the application terminates.
+func (b *Builder) WithTracing(setup func(app contracts.Application) (trace.TracerProvider, error)) *Builder {
+	b.tracing = setup
+	return b
+}
+
 // WithCommands adds the application's own console commands to the CLI:
 //
 //	WithCommands(console.BlogStats(), console.PruneDrafts())
@@ -294,6 +319,10 @@ func (b *Builder) Create() *foundation.Application {
 	for _, fn := range b.middleware {
 		fn(middleware)
 	}
+	if provider := b.tracer(app); provider != nil {
+		// Outermost, so the request's span covers everything else.
+		middleware.global = append([]http.MiddlewareFunc{httpmw.Trace(provider)}, middleware.global...)
+	}
 
 	routing := newRouting()
 	for _, fn := range b.routing {
@@ -333,6 +362,38 @@ func (b *Builder) Create() *foundation.Application {
 	}
 
 	return app
+}
+
+// tracer runs the WithTracing setup, binds the provider it returns for
+// queue:work and the console, and flushes it when the application
+// terminates.
+func (b *Builder) tracer(app *foundation.Application) trace.TracerProvider {
+	if b.tracing == nil {
+		return nil
+	}
+	provider, err := b.tracing(app)
+	if err != nil {
+		panic("genesys: WithTracing: " + err.Error())
+	}
+	if provider == nil {
+		return nil
+	}
+	if err := app.Instance(container.GetTypeName(reflect.TypeFor[trace.TracerProvider]()), provider); err != nil {
+		panic("genesys: WithTracing: " + err.Error())
+	}
+	if flusher, ok := provider.(interface{ Shutdown(context.Context) error }); ok {
+		app.Terminating(func(contracts.Application) {
+			// Background work still running would lose the spans it ends
+			// after the provider shuts down.
+			http.WaitForBackground(context.Background(), app)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := flusher.Shutdown(ctx); err != nil {
+				app.GetLogger().Error("Flushing traces failed", "error", err.Error())
+			}
+		})
+	}
+	return provider
 }
 
 // providerList is every provider Create registers, in order: the

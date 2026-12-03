@@ -19,7 +19,7 @@ type Mailer interface {
 
 // Config configures the mail system (config/mail.yaml).
 type Config struct {
-	// Driver is the mail driver: smtp, log, or array.
+	// Driver is the mail driver: smtp, ses, resend, log, or array.
 	Driver string `yaml:"driver" json:"driver"`
 
 	// Host is the SMTP server host.
@@ -43,6 +43,13 @@ type Config struct {
 
 	// FromName is the default sender display name.
 	FromName string `yaml:"from_name" json:"from_name"`
+
+	// ResendKey is the API key the resend driver authenticates with.
+	ResendKey string `yaml:"resend_key" json:"resend_key"`
+
+	// SESRegion is the AWS region the ses driver sends from; AWS_REGION
+	// and the standard AWS configuration otherwise.
+	SESRegion string `yaml:"ses_region" json:"ses_region"`
 }
 
 // SMTPMailer delivers messages over SMTP.

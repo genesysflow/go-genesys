@@ -3,6 +3,8 @@ package database
 import (
 	"reflect"
 	"time"
+
+	"github.com/genesysflow/go-genesys/clock"
 )
 
 // WithTrashed includes soft-deleted rows in the query results.
@@ -32,7 +34,7 @@ func (q *ModelQuery[T]) Restore() (int64, error) {
 	q.applySoftDeleteScope()
 	values := map[string]any{"deleted_at": nil}
 	if _, ok := q.meta.byCol["updated_at"]; ok {
-		values["updated_at"] = time.Now().UTC().Truncate(time.Second)
+		values["updated_at"] = clock.Now().UTC().Truncate(time.Second)
 	}
 	return q.builder.Update(values)
 }

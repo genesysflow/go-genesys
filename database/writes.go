@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/genesysflow/go-genesys/clock"
 	"github.com/genesysflow/go-genesys/query"
 )
 
@@ -47,7 +48,7 @@ func Upsert[T any](rows []map[string]any, uniqueBy []string, update []string, sc
 
 	// Stamp timestamps the way Create does, without overriding caller
 	// values.
-	now := time.Now().UTC().Truncate(time.Second)
+	now := clock.Now().UTC().Truncate(time.Second)
 	_, hasCreated := meta.byCol["created_at"]
 	_, hasUpdated := meta.byCol["updated_at"]
 	stamped := make([]map[string]any, len(rows))
@@ -88,7 +89,7 @@ func Touch[T any](model *T, scope ...*TxScope) error {
 		return fmt.Errorf("database: cannot touch %s without an id", meta.table)
 	}
 
-	now := time.Now().UTC().Truncate(time.Second)
+	now := clock.Now().UTC().Truncate(time.Second)
 	driver, executor := executorFor[T](scope)
 	affected, err := query.New(driver, executor).Table(meta.table).
 		Where("id", id).

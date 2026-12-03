@@ -1,10 +1,13 @@
 package queue
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
 	"sync"
+
+	"go.opentelemetry.io/otel/trace"
 )
 
 // QueueAware jobs receive the queue they were popped from before they
@@ -32,18 +35,21 @@ func (c *ChainJob) JobName() string { return "genesys.chain" }
 func (c *ChainJob) SetQueue(q Queue) { c.queue = q }
 
 // Handle runs the first link and dispatches the remainder.
-func (c *ChainJob) Handle() error {
+func (c *ChainJob) Handle() error { return c.HandleContext(context.Background()) }
+
+// HandleContext is Handle with the link run under ctx.
+func (c *ChainJob) HandleContext(ctx context.Context) error {
 	if len(c.Payloads) == 0 {
 		return nil
 	}
-	job, name, err := unmarshalJob(c.Payloads[0])
+	job, name, err := unmarshalJob(ctx, c.Payloads[0])
 	if err != nil {
 		return err
 	}
 	if aware, ok := job.(QueueAware); ok && c.queue != nil {
 		aware.SetQueue(c.queue)
 	}
-	if err := job.Handle(); err != nil {
+	if err := handle(ctx, job); err != nil {
 		return fmt.Errorf("chain link %s: %w", name, err)
 	}
 	if len(c.Payloads) == 1 {
@@ -52,15 +58,28 @@ func (c *ChainJob) Handle() error {
 	rest := &ChainJob{Payloads: c.Payloads[1:], queue: c.queue}
 	if c.queue == nil {
 		// No queue to continue on (job ran inline): run the rest inline.
-		return rest.Handle()
+		return rest.HandleContext(ctx)
 	}
-	return c.queue.Push(rest)
+	return c.queue.Push(continueUnder(ctx, c.queue, rest))
+}
+
+// continueUnder carries ctx to the next link of a chain: always on the
+// sync driver, which runs it now, and on another only when ctx is traced,
+// so a driver outside this package still receives a *ChainJob otherwise.
+func continueUnder(ctx context.Context, q Queue, next Job) Job {
+	if _, inline := q.(*SyncQueue); inline || trace.SpanContextFromContext(ctx).IsValid() {
+		return WithContext(ctx, next)
+	}
+	return next
 }
 
 // Chain dispatches jobs to run strictly one after another; a failure
 // stops the remaining links:
 //
 //	queue.Chain(q, &ProcessPodcast{}, &OptimizePodcast{}, &ReleasePodcast{})
+//
+// A first link given a context with queue.WithContext dispatches the
+// whole chain under it.
 func Chain(q Queue, jobs ...Job) error {
 	if len(jobs) == 0 {
 		return nil
@@ -73,7 +92,10 @@ func Chain(q Queue, jobs ...Job) error {
 		}
 		payloads[i] = body
 	}
-	chain := &ChainJob{Payloads: payloads, queue: q}
+	var chain Job = &ChainJob{Payloads: payloads, queue: q}
+	if _, ctx := unwrap(jobs[0]); ctx != nil {
+		chain = WithContext(ctx, chain)
+	}
 	return q.Push(chain)
 }
 
@@ -119,7 +141,8 @@ func (b *Batch) Finally(fn func(*Batch)) *Batch { b.finally_ = fn; return b }
 
 // Dispatch wraps and pushes the jobs onto the queue. When a batch
 // repository is configured (SetBatchRepository) the batch's counters
-// are persisted so other processes can track it via FindBatch.
+// are persisted so other processes can track it via FindBatch. A job
+// given a context with queue.WithContext runs under it.
 func (b *Batch) Dispatch(q Queue, jobs ...Job) error {
 	if len(jobs) == 0 {
 		return nil
@@ -147,7 +170,11 @@ func (b *Batch) Dispatch(q Queue, jobs ...Job) error {
 		if err != nil {
 			return err
 		}
-		if err := q.Push(&batchJob{BatchID: b.ID, Payload: body}); err != nil {
+		var wrapper Job = &batchJob{BatchID: b.ID, Payload: body}
+		if _, ctx := unwrap(job); ctx != nil {
+			wrapper = WithContext(ctx, wrapper)
+		}
+		if err := q.Push(wrapper); err != nil {
 			return err
 		}
 	}
@@ -224,15 +251,18 @@ func (j *batchJob) SetQueue(q Queue) { j.queue = q }
 
 // Handle runs the wrapped job; the outcome reaches the batch through
 // settled once the worker decides it is final.
-func (j *batchJob) Handle() error {
-	job, name, err := unmarshalJob(j.Payload)
+func (j *batchJob) Handle() error { return j.HandleContext(context.Background()) }
+
+// HandleContext is Handle with the wrapped job run under ctx.
+func (j *batchJob) HandleContext(ctx context.Context) error {
+	job, name, err := unmarshalJob(ctx, j.Payload)
 	if err != nil {
 		return err
 	}
 	if aware, ok := job.(QueueAware); ok && j.queue != nil {
 		aware.SetQueue(j.queue)
 	}
-	if jobErr := job.Handle(); jobErr != nil {
+	if jobErr := handle(ctx, job); jobErr != nil {
 		return fmt.Errorf("batch job %s: %w", name, jobErr)
 	}
 	return nil

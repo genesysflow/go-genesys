@@ -44,6 +44,7 @@ func (f *Fake) Push(job Job) error {
 
 // Later records a delayed job without executing it.
 func (f *Fake) Later(delay time.Duration, job Job) error {
+	job, _ = unwrap(job)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.pushed = append(f.pushed, PushedJob{Job: job, Name: nameForJob(job), Delay: delay})

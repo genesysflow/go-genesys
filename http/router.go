@@ -101,6 +101,9 @@ func (r *Router) wrapRouteHandler(route *Route, handler HandlerFunc, middleware 
 		}
 
 		err := state.chain.run(ctx, stack, handler)
+		if ctx.background != nil {
+			startBackground(ctx.app, ctx.background)
+		}
 		if err != nil {
 			if handled, presentErr := presentValidationFailure(ctx, err); handled {
 				return presentErr

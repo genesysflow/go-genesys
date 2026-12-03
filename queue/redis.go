@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/genesysflow/go-genesys/clock"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -138,7 +139,7 @@ func (q *RedisQueue) enqueue(envelope redisJob, delay time.Duration) error {
 	}
 	if delay > 0 {
 		return q.client.ZAdd(q.ctx, q.delayedKey(envelope.Queue), redis.Z{
-			Score:  float64(time.Now().Add(delay).UnixMilli()),
+			Score:  float64(clock.Now().Add(delay).UnixMilli()),
 			Member: encoded,
 		}).Err()
 	}
@@ -177,7 +178,7 @@ return reserved
 // migrateDue moves due delayed jobs and expired reservations (crashed
 // workers) onto the ready list.
 func (q *RedisQueue) migrateDue(queue string) error {
-	now := strconv.FormatInt(time.Now().UnixMilli(), 10)
+	now := strconv.FormatInt(clock.Now().UnixMilli(), 10)
 	for _, source := range []string{q.delayedKey(queue), q.reservedKey(queue)} {
 		keys := []string{source, q.listKey(queue)}
 		if err := migrateScript.Run(q.ctx, q.client, keys, now).Err(); err != nil {
@@ -192,7 +193,7 @@ func (q *RedisQueue) Pop(queue string) (*ReservedJob, error) {
 	if err := q.migrateDue(queue); err != nil {
 		return nil, err
 	}
-	expiry := strconv.FormatInt(time.Now().Add(q.retryAfter).UnixMilli(), 10)
+	expiry := strconv.FormatInt(clock.Now().Add(q.retryAfter).UnixMilli(), 10)
 	keys := []string{q.listKey(queue), q.reservedKey(queue)}
 	raw, err := popScript.Run(q.ctx, q.client, keys, expiry).Text()
 	if err == redis.Nil {
@@ -248,7 +249,7 @@ func (q *RedisQueue) Fail(job *ReservedJob, jobErr error) error {
 		Name:      job.Name,
 		Payload:   job.Payload,
 		Exception: jobErr.Error(),
-		FailedAt:  time.Now().UTC(),
+		FailedAt:  clock.Now().UTC(),
 	}
 	encoded, err := json.Marshal(failed)
 	if err != nil {

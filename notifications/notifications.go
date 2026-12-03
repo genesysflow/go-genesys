@@ -26,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/genesysflow/go-genesys/clock"
 	"github.com/genesysflow/go-genesys/mail"
 	"github.com/genesysflow/go-genesys/query"
 	"github.com/genesysflow/go-genesys/support"
@@ -232,7 +233,7 @@ func (m *Manager) sendDatabase(notifiable Notifiable, notification Notification)
 		"name":          nameFor(notification),
 		"data":          string(data),
 		"read_at":       nil,
-		"created_at":    time.Now().UTC(),
+		"created_at":    clock.Now().UTC(),
 	})
 }
 
@@ -343,7 +344,7 @@ func (m *Manager) MarkAsRead(id int64) error {
 		return fmt.Errorf("notifications: no database configured")
 	}
 	_, err := query.New(m.driver, m.executor).Table(m.table).
-		Where("id", id).Update(map[string]any{"read_at": time.Now().UTC()})
+		Where("id", id).Update(map[string]any{"read_at": clock.Now().UTC()})
 	return err
 }
 
@@ -355,6 +356,6 @@ func (m *Manager) MarkAllAsRead(notifiableID any) error {
 	_, err := query.New(m.driver, m.executor).Table(m.table).
 		Where("notifiable_id", fmt.Sprint(notifiableID)).
 		WhereNull("read_at").
-		Update(map[string]any{"read_at": time.Now().UTC()})
+		Update(map[string]any{"read_at": clock.Now().UTC()})
 	return err
 }

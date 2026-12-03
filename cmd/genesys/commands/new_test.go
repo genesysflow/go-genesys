@@ -38,3 +38,16 @@ func TestNewProjectPinsThisRelease(t *testing.T) {
 	assert.Contains(t, goMod("example.com/demo"),
 		"github.com/genesysflow/go-genesys v"+foundation.Version+"\n")
 }
+
+// A new project carries notes for coding agents, naming the project.
+func TestNewProjectWritesAgentNotes(t *testing.T) {
+	content, err := loadTemplate("agents.md.tmpl")
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "AGENTS.md")
+	require.NoError(t, generateFile(path, content, TemplateData{Name: "Shop", LowerName: "shop"}))
+
+	written, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(string(written), "# Shop: notes for coding agents"))
+	assert.Contains(t, string(written), "genesys vet")
+}

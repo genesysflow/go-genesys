@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -26,7 +27,7 @@ func TestRegisterJobTypeRoundTripsAPayload(t *testing.T) {
 	assert.Equal(t, "github.com/genesysflow/go-genesys/queue.typedListJob", name,
 		"an unpinned job is stored under its type's name")
 
-	job, gotName, err := unmarshalJob(body)
+	job, gotName, err := unmarshalJob(context.Background(), body)
 	require.NoError(t, err)
 	assert.Equal(t, name, gotName)
 	require.IsType(t, &typedListJob{}, job)
@@ -40,7 +41,7 @@ func TestRegisterJobTypeKeepsAPinnedName(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "pinned.typed", name)
 
-	job, err := makeJob("pinned.typed", []byte(`{}`))
+	job, _, err := unmarshalJob(context.Background(), []byte(`{"job":"pinned.typed","data":{}}`))
 	require.NoError(t, err)
 	assert.IsType(t, &pinnedTypedJob{}, job)
 }
@@ -63,7 +64,7 @@ func TestRegisterJobTypeDecodesAValueJob(t *testing.T) {
 	name, body, err := marshalJob(valueReceiverJob{Count: 3})
 	require.NoError(t, err)
 
-	job, gotName, err := unmarshalJob(body)
+	job, gotName, err := unmarshalJob(context.Background(), body)
 	require.NoError(t, err)
 	assert.Equal(t, name, gotName)
 	require.IsType(t, &valueReceiverJob{}, job)

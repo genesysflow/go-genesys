@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/genesysflow/go-genesys/contracts"
+	"github.com/genesysflow/go-genesys/telemetry"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Config represents database configuration.
@@ -541,9 +543,11 @@ func (c *Connection) QueryContext(ctx context.Context, sqlQuery string, bindings
 	if c.err != nil {
 		return nil, c.err
 	}
+	ctx, span := startQuery(ctx, c.name, c.driver, sqlQuery)
 	start := time.Now()
 	rows, err := c.readDB().QueryContext(ctx, sqlQuery, bindings...)
 	c.fireQueryEvent(sqlQuery, bindings, start, err)
+	telemetry.End(span, err)
 	return rows, err
 }
 
@@ -557,7 +561,12 @@ func (c *Connection) QueryRow(sqlQuery string, bindings ...any) *sql.Row {
 
 // QueryRowContext executes a query that returns at most one row with context.
 func (c *Connection) QueryRowContext(ctx context.Context, sqlQuery string, bindings ...any) *sql.Row {
-	return c.readDB().QueryRowContext(ctx, sqlQuery, bindings...)
+	ctx, span := startQuery(ctx, c.name, c.driver, sqlQuery)
+	start := time.Now()
+	row := c.readDB().QueryRowContext(ctx, sqlQuery, bindings...)
+	c.fireQueryEvent(sqlQuery, bindings, start, row.Err())
+	telemetry.End(span, row.Err())
+	return row
 }
 
 // Exec executes a raw statement.
@@ -576,9 +585,11 @@ func (c *Connection) ExecContext(ctx context.Context, sqlQuery string, bindings 
 	if c.err != nil {
 		return nil, c.err
 	}
+	ctx, span := startQuery(ctx, c.name, c.driver, sqlQuery)
 	start := time.Now()
 	result, err := c.db.ExecContext(ctx, sqlQuery, bindings...)
 	c.fireQueryEvent(sqlQuery, bindings, start, err)
+	telemetry.End(span, err)
 	return result, err
 }
 
@@ -607,7 +618,7 @@ func (c *Connection) BeginTransaction() (contracts.Transaction, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Transaction{tx: tx}, nil
+	return &Transaction{tx: tx, conn: c}, nil
 }
 
 // BeginTx starts a transaction with options.
@@ -619,7 +630,7 @@ func (c *Connection) BeginTx(ctx context.Context, opts *sql.TxOptions) (contract
 	if err != nil {
 		return nil, err
 	}
-	return &Transaction{tx: tx}, nil
+	return &Transaction{tx: tx, conn: c}, nil
 }
 
 // Transaction runs a callback in a transaction.
@@ -679,7 +690,16 @@ func (c *Connection) Error() error {
 // Transaction represents an active database transaction.
 // It implements the DBTX interface expected by SQLC.
 type Transaction struct {
-	tx *sql.Tx
+	tx   *sql.Tx
+	conn *Connection // the connection it began on, for tracing
+}
+
+// startQuery begins a span for a statement the transaction runs.
+func (t *Transaction) startQuery(ctx context.Context, sqlQuery string) (context.Context, trace.Span) {
+	if t.conn == nil {
+		return startQuery(ctx, "", "", sqlQuery)
+	}
+	return startQuery(ctx, t.conn.name, t.conn.driver, sqlQuery)
 }
 
 // Query executes a query within the transaction.
@@ -689,7 +709,10 @@ func (t *Transaction) Query(sqlQuery string, bindings ...any) (*sql.Rows, error)
 
 // QueryContext executes a query within the transaction with context.
 func (t *Transaction) QueryContext(ctx context.Context, sqlQuery string, bindings ...any) (*sql.Rows, error) {
-	return t.tx.QueryContext(ctx, sqlQuery, bindings...)
+	ctx, span := t.startQuery(ctx, sqlQuery)
+	rows, err := t.tx.QueryContext(ctx, sqlQuery, bindings...)
+	telemetry.End(span, err)
+	return rows, err
 }
 
 // QueryRow executes a query that returns at most one row.
@@ -699,7 +722,10 @@ func (t *Transaction) QueryRow(sqlQuery string, bindings ...any) *sql.Row {
 
 // QueryRowContext executes a query that returns at most one row with context.
 func (t *Transaction) QueryRowContext(ctx context.Context, sqlQuery string, bindings ...any) *sql.Row {
-	return t.tx.QueryRowContext(ctx, sqlQuery, bindings...)
+	ctx, span := t.startQuery(ctx, sqlQuery)
+	row := t.tx.QueryRowContext(ctx, sqlQuery, bindings...)
+	telemetry.End(span, row.Err())
+	return row
 }
 
 // Exec executes a statement within the transaction.
@@ -709,7 +735,10 @@ func (t *Transaction) Exec(sqlQuery string, bindings ...any) (sql.Result, error)
 
 // ExecContext executes a statement within the transaction with context.
 func (t *Transaction) ExecContext(ctx context.Context, sqlQuery string, bindings ...any) (sql.Result, error) {
-	return t.tx.ExecContext(ctx, sqlQuery, bindings...)
+	ctx, span := t.startQuery(ctx, sqlQuery)
+	result, err := t.tx.ExecContext(ctx, sqlQuery, bindings...)
+	telemetry.End(span, err)
+	return result, err
 }
 
 // Prepare prepares a statement within the transaction.

@@ -9,13 +9,18 @@ package client
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	nethttp "net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/genesysflow/go-genesys/telemetry"
+	"go.opentelemetry.io/otel/propagation"
 )
 
 // Request is a pending HTTP request under construction.
@@ -30,6 +35,7 @@ type Request struct {
 	asForm     bool
 	retries    int
 	retryDelay time.Duration
+	ctx        context.Context
 }
 
 // New creates a request builder with a 30-second timeout. Custom
@@ -56,6 +62,16 @@ func New() *Request {
 			return nil
 		},
 	}
+	return r
+}
+
+// WithContext sends the request under ctx: a cancelled request or a
+// passed deadline stops it, and retries too, and the request joins ctx's
+// trace.
+//
+//	resp, err := client.New().WithContext(ctx.Context()).Get(url)
+func (r *Request) WithContext(ctx context.Context) *Request {
+	r.ctx = ctx
 	return r
 }
 
@@ -171,11 +187,25 @@ func (r *Request) send(method, target string, body any) (*Response, error) {
 		target += separator + r.query.Encode()
 	}
 
+	ctx := r.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
 	attempts := r.retries + 1
 	var lastErr error
 	for attempt := 0; attempt < attempts; attempt++ {
 		if attempt > 0 && r.retryDelay > 0 {
-			time.Sleep(r.retryDelay)
+			select {
+			case <-ctx.Done():
+			case <-time.After(r.retryDelay):
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			if lastErr != nil {
+				err = errors.Join(err, lastErr)
+			}
+			return nil, fmt.Errorf("client: request stopped after %d attempt(s): %w", attempt, err)
 		}
 
 		payload, contentType, err := r.encodeBody(body)
@@ -183,10 +213,12 @@ func (r *Request) send(method, target string, body any) (*Response, error) {
 			return nil, err
 		}
 
-		req, err := nethttp.NewRequest(method, target, payload)
+		req, err := nethttp.NewRequestWithContext(ctx, method, target, payload)
 		if err != nil {
 			return nil, err
 		}
+		attemptCtx, span := startRequest(ctx, req)
+		req = req.WithContext(attemptCtx)
 		if contentType != "" {
 			req.Header.Set("Content-Type", contentType)
 		}
@@ -196,15 +228,18 @@ func (r *Request) send(method, target string, body any) (*Response, error) {
 		if r.hasBasic {
 			req.SetBasicAuth(r.basicUser, r.basicPass)
 		}
+		telemetry.Inject(attemptCtx, propagation.HeaderCarrier(req.Header))
 
 		resp, err := r.client.Do(req)
 		if err != nil {
+			telemetry.End(span, traceError(err))
 			lastErr = err
 			continue
 		}
 
 		raw, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
+		endRequest(span, resp.StatusCode, err)
 		if err != nil {
 			lastErr = err
 			continue

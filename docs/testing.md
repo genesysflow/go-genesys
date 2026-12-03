@@ -151,6 +151,24 @@ dbtest.AssertNotSoftDeleted(t, "posts", map[string]any{"id": post.ID})
 A missing table or connection is reported rather than read as "no
 matching row", which would turn a setup mistake into a passing assertion.
 
+## Freezing time
+
+`clock.Freeze(t)` stops the framework's clock until the test ends, and
+`Travel` moves it. Timestamps, cache and session expiries, tokens,
+signed URLs and delayed jobs all read it, so nothing has to sleep:
+
+```go
+now := clock.Freeze(t)
+tc.Post("/trials", nil).AssertCreated()
+now.Travel(15 * 24 * time.Hour)
+tc.Get("/dashboard").AssertRedirect("/billing")
+```
+
+Read `clock.Now()` in application code that should follow it. The
+clock is process-wide, so a test that freezes it must not run with
+`t.Parallel()`. Redis and the database enforce their own TTLs on their
+own clocks.
+
 ## More response assertions
 
 ```go

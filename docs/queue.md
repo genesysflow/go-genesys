@@ -47,6 +47,44 @@ queuefacade.Dispatch(&SendEmailJob{Email: "user@example.com"})
 queuefacade.DispatchLater(10*time.Minute, &SendEmailJob{Email: "user@example.com"})
 ```
 
+Dispatch with the request's context to keep the trace: with tracing
+on, the job's span is a child of the request that dispatched it, even
+when a worker runs it later. A job that implements
+`HandleContext(ctx context.Context) error` gets that context (the
+dispatch context on the sync driver, the worker's otherwise) in place of
+`Handle`:
+
+```go
+queue.Dispatch(ctx.Context(), q, &SendEmailJob{Email: user.Email})
+queue.DispatchLater(ctx.Context(), q, time.Hour, &SendReminder{UserID: user.ID})
+```
+
+### Models in jobs
+
+Tag a model field `queue:"model"` and the payload stores only its
+primary key; the worker loads the model again before the job runs, like
+Laravel's `SerializesModels`:
+
+```go
+type PublishPost struct {
+    Post *models.Post `json:"post" queue:"model"`
+}
+```
+
+The job sees the model as it is when it runs, and no column ends up in
+the queue. A model deleted in the meantime fails the job at once,
+without retries, in a chain or a batch too; a database error while
+loading it is retried like any other failure. Loading runs within the
+job's `Timeout`, a budget of its own before the one `Handle` gets.
+Dispatching an unsaved model is an error, and a tag on a field that is
+not a named pointer to a model - an embedded one included, whose columns
+would be flattened into the payload - panics when the job is
+registered.
+
+A chain whose first link, or a batch member, is given a context with
+`queue.WithContext(ctx, job)` runs under it, and its trace continues
+from link to link.
+
 ## Connections
 
 ```yaml

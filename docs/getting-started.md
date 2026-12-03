@@ -68,10 +68,43 @@ func main() {
 | `WithCommands(...)`, `WithCobra(fn)` | Your console commands: `cli.Command` values, or raw Cobra commands. |
 | `WithName(name, short, long)` | The CLI's name and `--help` text; the name defaults to the directory's. |
 | `Booted(fn)` | Runs once every provider has booted. |
+| `WithTracing(otlp.FromEnv)` | OpenTelemetry tracing: a span per request, query, outgoing call, job and command, exported while `OTEL_EXPORTER_OTLP_ENDPOINT` is set. See [Tracing](#tracing). |
 
 By default every request gets a request ID, is logged, recovers from
 panics and honours maintenance mode, and the api group answers
 cross-origin requests.
+
+## Tracing
+
+```go
+import "github.com/genesysflow/go-genesys/telemetry/otlp"
+
+genesys.Configure(basePath).
+    WithTracing(otlp.FromEnv).
+    // ...
+```
+
+```bash
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+OTEL_SERVICE_NAME=blog   # defaults to app.name
+```
+
+Each request is a span named after its route, continuing the caller's
+`traceparent`. A request no route or `Fallback` matches gets Fiber's 404
+without a span. Work done with the request's context becomes its
+children: queries (`database.Context(ctx.Context())`), outgoing calls
+(`client.New().WithContext(...)`, which pass `traceparent` on), and
+jobs dispatched with `queue.Dispatch(ctx.Context(), ...)`. A worker
+running such a job later continues the request's trace. Console
+commands get a span each, except the long-running `serve`, `queue:work`
+and `schedule:work`: their requests and jobs are traced one by one
+(scheduled tasks are not traced yet).
+
+No endpoint, no tracing: the same build runs with and without a
+collector. Any `trace.TracerProvider` works in place of `otlp.FromEnv`.
+None is installed globally. Spans record SQL statements but not their
+bound values (a literal written into raw SQL is part of the statement),
+and URL paths but not query strings or bodies.
 
 ## Application lifecycle
 

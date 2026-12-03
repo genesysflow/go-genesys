@@ -4,7 +4,7 @@
 
 ```yaml
 # config/mail.yaml
-driver: log             # smtp, log, array
+driver: log             # smtp, ses, resend, log, array
 host: smtp.example.com
 port: 587
 username: ${MAIL_USERNAME:-}
@@ -13,6 +13,12 @@ encryption: starttls    # tls (implicit, port 465), starttls, none
 from_address: hello@example.com
 from_name: My App
 ```
+
+`driver: ses` sends through Amazon SES with the standard AWS
+configuration: `AWS_REGION` (or `ses_region`), and credentials from the
+environment, a profile or the instance role. `driver: resend` posts to
+Resend's API with `resend_key: ${RESEND_API_KEY}`. Both send the same
+message, attachments included, as SMTP would.
 
 The `log` driver (default) writes rendered messages to the application log —
 nothing leaves the machine. The `array` driver captures messages in memory

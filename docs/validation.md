@@ -119,6 +119,36 @@ for it.
 Declare `Rules` on the pointer receiver. On a value receiver `&r.Title`
 points into a copy, and validation panics saying so.
 
+### Fields a request may leave out
+
+A PATCH that leaves `title` out means "keep it", one that sends
+`"title": ""` means "clear it". A plain `string` cannot tell the two
+apart; `validation.Sometimes[T]` can:
+
+```go
+type PatchPostRequest struct {
+    Title    validation.Sometimes[string] `json:"title" form:"title"`
+    Priority validation.Sometimes[int]    `json:"priority" form:"priority"`
+}
+
+func (r *PatchPostRequest) Rules() validation.Rules {
+    return validation.Rules{
+        // checked only when sent; Required then refuses "" and null
+        validation.Field(&r.Title, rule.Required(), rule.Between(3, 120)),
+        validation.Field(&r.Priority, rule.In(1, 2, 3)),
+    }
+}
+
+if title, ok := req.Title.Get(); ok {
+    post.Title = title
+}
+```
+
+`Set` reports the field was sent and `Null` that it was sent as `null`
+(or empty, in a form). A `Sometimes` field cannot carry a `validate`
+tag, because a tag cannot tell a field left out from an empty one.
+Validation panics on one and points you to typed rules.
+
 ## Form request lifecycle
 
 A request type may implement any of these to take part in the lifecycle.

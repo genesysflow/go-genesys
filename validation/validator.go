@@ -54,6 +54,11 @@ func New() *Validator {
 
 // Validate validates the given struct.
 func (v *Validator) Validate(data any) *ValidationResult {
+	if data != nil {
+		if mistake := checkSometimesTags(reflect.TypeOf(data)); mistake != nil {
+			panic(mistake)
+		}
+	}
 	err := v.validate.Struct(data)
 	return v.newResult(err, nil)
 }

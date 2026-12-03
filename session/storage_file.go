@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/genesysflow/go-genesys/clock"
 )
 
 // FileStorage persists sessions as files on disk. It implements
@@ -57,7 +59,7 @@ func (s *FileStorage) Get(key string) ([]byte, error) {
 		os.Remove(s.path(key))
 		return nil, nil
 	}
-	if record.ExpiresAt != 0 && time.Now().Unix() >= record.ExpiresAt {
+	if record.ExpiresAt != 0 && clock.Now().Unix() >= record.ExpiresAt {
 		os.Remove(s.path(key))
 		return nil, nil
 	}
@@ -71,7 +73,7 @@ func (s *FileStorage) Set(key string, val []byte, exp time.Duration) error {
 
 	record := fileRecord{Data: base64.StdEncoding.EncodeToString(val)}
 	if exp > 0 {
-		record.ExpiresAt = time.Now().Add(exp).Unix()
+		record.ExpiresAt = clock.Now().Add(exp).Unix()
 	}
 	raw, err := json.Marshal(record)
 	if err != nil {

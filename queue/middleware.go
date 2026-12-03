@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -24,9 +25,9 @@ func (w *Worker) Use(middleware ...JobMiddleware) *Worker {
 }
 
 // runJob executes a job through the worker's and the job's middleware.
-func (w *Worker) runJob(job Job) error {
+func (w *Worker) runJob(ctx context.Context, job Job) error {
 	timeout := w.timeoutFor(job)
-	handler := func() error { return runWithTimeout(job, timeout) }
+	handler := func() error { return runWithTimeout(ctx, job, timeout) }
 
 	chain := w.middleware
 	if withOwn, ok := job.(HasMiddleware); ok {

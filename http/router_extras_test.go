@@ -127,4 +127,16 @@ func TestBindModel(t *testing.T) {
 	require.NoError(t, err)
 	body, _ = io.ReadAll(resp.Body)
 	assert.Equal(t, "Alice", string(body))
+
+	// A route without the parameter is a wiring mistake, not a 404.
+	var bindErr error
+	k.GET("/profile", func(ctx *genhttp.Context) error {
+		_, bindErr = genhttp.BindModel[bindableUser](ctx, "user")
+		return bindErr
+	})
+	resp, err = k.Fiber().Test(httptest.NewRequest("GET", "/profile", nil), fiber.TestConfig{Timeout: 0})
+	require.NoError(t, err)
+	assert.Equal(t, 500, resp.StatusCode)
+	require.Error(t, bindErr)
+	assert.Contains(t, bindErr.Error(), "GET /profile has no {user} parameter")
 }

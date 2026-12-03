@@ -75,6 +75,17 @@ func (rules Rules) compile(target any) compiled {
 				field.field.Type(), target, root.Elem().Type().Name()))
 		}
 
+		// A Sometimes field left out of the request is not checked at
+		// all; one sent is checked as its value, nil for null.
+		value := field.field.Elem().Interface()
+		if opt, ok := value.(optional); ok {
+			inner, sent := opt.optionalValue()
+			if !sent {
+				continue
+			}
+			value = inner
+		}
+
 		var tags []string
 		if existing := out.rules[name]; existing != "" {
 			tags = append(tags, existing)
@@ -88,7 +99,7 @@ func (rules Rules) compile(target any) compiled {
 			}
 		}
 		out.rules[name] = strings.Join(tags, ",")
-		out.values[name] = field.field.Elem().Interface()
+		out.values[name] = value
 		if field.attribute != "" {
 			out.attributes[name] = field.attribute
 		}
