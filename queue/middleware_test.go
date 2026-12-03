@@ -1,6 +1,7 @@
 package queue_test
 
 import (
+	"context"
 	"database/sql"
 	"sync"
 	"sync/atomic"
@@ -12,6 +13,7 @@ import (
 	"github.com/genesysflow/go-genesys/queue"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	oteltrace "go.opentelemetry.io/otel/trace"
 	_ "modernc.org/sqlite"
 )
 
@@ -210,3 +212,40 @@ func TestDatabaseBackedBatch(t *testing.T) {
 
 // Keep the query import for the repository's table type assertions.
 var _ = query.New
+
+type plainReindex struct {
+	Index string `json:"index"`
+}
+
+func (j *plainReindex) Handle() error { return nil }
+
+func tracedContext(traceByte byte) context.Context {
+	return oteltrace.ContextWithSpanContext(context.Background(), oteltrace.NewSpanContext(oteltrace.SpanContextConfig{
+		TraceID:    oteltrace.TraceID{traceByte, 1},
+		SpanID:     oteltrace.SpanID{traceByte, 2},
+		TraceFlags: oteltrace.FlagsSampled,
+	}))
+}
+
+// The same job dispatched from two traced requests is the same job: the
+// trace it carries does not count toward its uniqueness.
+func TestDispatchUniqueIgnoresTheDispatchTrace(t *testing.T) {
+	queue.Register[plainReindex]()
+	queue.Register[reindexJob]()
+	store := cache.NewMemoryStore()
+	q := queue.NewMemoryQueue()
+
+	pushed, err := queue.DispatchUnique(q, store, queue.WithContext(tracedContext(1), &plainReindex{Index: "users"}), time.Minute)
+	require.NoError(t, err)
+	assert.True(t, pushed)
+	pushed, err = queue.DispatchUnique(q, store, queue.WithContext(tracedContext(2), &plainReindex{Index: "users"}), time.Minute)
+	require.NoError(t, err)
+	assert.False(t, pushed, "a payload hash without the trace")
+
+	pushed, err = queue.DispatchUnique(q, store, queue.WithContext(tracedContext(3), &reindexJob{Index: "users"}), time.Minute)
+	require.NoError(t, err)
+	assert.True(t, pushed)
+	pushed, err = queue.DispatchUnique(q, store, &reindexJob{Index: "users"}, time.Minute)
+	require.NoError(t, err)
+	assert.False(t, pushed, "a wrapped job's own UniqueID")
+}

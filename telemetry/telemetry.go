@@ -16,6 +16,10 @@ package telemetry
 
 import (
 	"context"
+	"errors"
+	"net/url"
+	"strconv"
+	"strings"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -77,11 +81,39 @@ func End(span trace.Span, err error) {
 		return
 	}
 	if err != nil {
+		err = Redact(err)
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 	}
 	span.End()
 }
+
+// Redact is err as a span may record it. net/http's *url.Error - wrapped
+// however deep - names the whole URL; the span gets it without the query
+// string, credentials or fragment. The caller keeps the original.
+func Redact(err error) error {
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) {
+		return err
+	}
+	redacted := "(url)"
+	if parsed, parseErr := url.Parse(urlErr.URL); parseErr == nil {
+		parsed.User, parsed.RawQuery, parsed.ForceQuery, parsed.Fragment, parsed.RawFragment = nil, "", false, "", ""
+		redacted = parsed.String()
+	}
+	if redacted == urlErr.URL {
+		return err
+	}
+	message := err.Error()
+	message = strings.ReplaceAll(message, strconv.Quote(urlErr.URL), strconv.Quote(redacted))
+	message = strings.ReplaceAll(message, urlErr.URL, redacted)
+	return redactedError{message: message}
+}
+
+// redactedError is an error's message with its URL redacted.
+type redactedError struct{ message string }
+
+func (e redactedError) Error() string { return e.message }
 
 // Inject writes ctx's trace context into carrier - outgoing headers, a
 // job's payload - so the work on the other side joins the trace.

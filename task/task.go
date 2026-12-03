@@ -15,8 +15,8 @@
 //	    },
 //	)
 //
-// For work that should outlive the request - sending a receipt after the
-// response has gone - see http.Context.Background.
+// For work that should outlive the request - sending a receipt without
+// holding up the response - see http.Context.Background.
 package task
 
 import (

@@ -109,8 +109,9 @@ All notable changes to Go-Genesys are documented here. The format follows
   record SQL statements but not their bound values (a literal written
   into raw SQL is part of the statement), a failed statement by its
   error's type rather than the driver's message, and an outgoing call's
-  host and path but not its query string, which is also cut from the
-  errors they record. A browser's validation failure is recorded with the
+  host and path but not its query string, which is also cut from any
+  error naming the URL that reaches a span, the request's included
+  (`telemetry.Redact`). A browser's validation failure is recorded with the
   redirect it gets: `middleware.Trace` renders it, through the newly
   exported `http.PresentValidationFailure`, so middleware outside `Trace`
   sees the response rather than the error.
@@ -118,8 +119,8 @@ All notable changes to Go-Genesys are documented here. The format follows
 - **`validation.Sometimes[T]`** tells a field a PATCH left out from one
   sent empty or `null`: typed rules run only on a field that was sent.
   It binds from JSON, forms and query strings, pointer types included. A
-  `validate` tag on a `Sometimes` field is refused, since tags cannot
-  tell the difference.
+  `validate` tag on a `Sometimes` field, and a pointer to a `Sometimes`,
+  are refused, since neither can tell the difference.
 - **Queued jobs store models by key.** A job field tagged
   `queue:"model"` is serialized as the model's primary key and reloaded
   when the job runs, the way Laravel's `SerializesModels` does. A model
@@ -138,8 +139,9 @@ All notable changes to Go-Genesys are documented here. The format follows
   move it.
 - **`task.Run(ctx, fns...)`** runs functions concurrently. The first
   error cancels the rest, and a panic comes back as a `*task.PanicError`.
-  **`ctx.Background(fn)`** runs work after the response has been sent, on
-  a context that outlives the request, traced as a span of its own. The
+  **`ctx.Background(fn)`** runs work once the handler has returned,
+  without holding up the response (it may start before the client has
+  received it), on a context that outlives the request, traced as a span of its own. The
   application waits for it (`http.BackgroundGrace`, 30s) when it
   terminates, before it flushes its traces;
   `http.WaitForBackground(ctx, app)` waits for it elsewhere.

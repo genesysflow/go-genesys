@@ -77,6 +77,9 @@ func (rules Rules) compile(target any) compiled {
 
 		// A Sometimes field left out of the request is not checked at
 		// all; one sent is checked as its value, nil for null.
+		if target := field.field.Elem(); target.Kind() == reflect.Pointer && target.IsNil() && target.Type().Implements(optionalType) {
+			continue // a nil *Sometimes; checkSometimesTags refuses the shape
+		}
 		value := field.field.Elem().Interface()
 		if opt, ok := value.(optional); ok {
 			inner, sent := opt.optionalValue()

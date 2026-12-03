@@ -140,9 +140,10 @@ var optionalType = reflect.TypeFor[optional]()
 // found in it, or nil.
 var sometimesTagChecks sync.Map // reflect.Type -> error
 
-// checkSometimesTags reports a Sometimes field carrying a `validate` tag:
+// checkSometimesTags reports a Sometimes field carrying a `validate` tag -
 // the tag would see a struct, not the value, and could not skip the field
-// when it was left out.
+// when it was left out - and a pointer to a Sometimes, which cannot tell
+// a field left out from one sent as null.
 func checkSometimesTags(t reflect.Type) error {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
@@ -155,14 +156,19 @@ func checkSometimesTags(t reflect.Type) error {
 		return err
 	}
 	var problems []string
+	var err error
 	for i := range t.NumField() {
 		field := t.Field(i)
+		if field.Type.Kind() == reflect.Pointer && field.Type.Elem().Implements(optionalType) {
+			// Left out and sent as null both decode to a nil pointer.
+			err = fmt.Errorf("validation: %s.%s is a pointer to a Sometimes, which is nil both when the field is left out and when it is sent as null; declare it as a validation.Sometimes value", t.Name(), field.Name)
+			break
+		}
 		if field.Type.Implements(optionalType) && field.Tag.Get("validate") != "" {
 			problems = append(problems, fmt.Sprintf("%s.%s", t.Name(), field.Name))
 		}
 	}
-	var err error
-	if len(problems) > 0 {
+	if err == nil && len(problems) > 0 {
 		err = fmt.Errorf("validation: %s %s a Sometimes field with a validate tag, which cannot tell a field left out from an empty one; give it typed rules with validation.Field instead",
 			strings.Join(problems, ", "), map[bool]string{true: "is", false: "are each"}[len(problems) == 1])
 	}

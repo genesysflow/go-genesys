@@ -119,3 +119,15 @@ func TestSometimesRefusesAValidateTag(t *testing.T) {
 		"validation: taggedSometimes.Title is a Sometimes field with a validate tag, which cannot tell a field left out from an empty one; give it typed rules with validation.Field instead",
 		func() { validation.New().Validate(&taggedSometimes{}) })
 }
+
+type pointerSometimes struct {
+	Title *validation.Sometimes[string] `json:"title"`
+}
+
+// A pointer to a Sometimes is nil both when the field is left out and
+// when it is null, so it is reported.
+func TestSometimesRefusesAPointer(t *testing.T) {
+	assert.PanicsWithError(t,
+		"validation: pointerSometimes.Title is a pointer to a Sometimes, which is nil both when the field is left out and when it is sent as null; declare it as a validation.Sometimes value",
+		func() { validation.New().Validate(&pointerSometimes{}) })
+}

@@ -2,10 +2,8 @@ package client
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	nethttp "net/http"
-	"net/url"
 
 	"github.com/genesysflow/go-genesys/telemetry"
 	"go.opentelemetry.io/otel/attribute"
@@ -36,21 +34,5 @@ func endRequest(span trace.Span, status int, err error) {
 	if err == nil && status >= 500 {
 		span.SetStatus(codes.Error, fmt.Sprintf("HTTP %d", status))
 	}
-	telemetry.End(span, traceError(err))
-}
-
-// traceError is err as a span may record it. net/http's *url.Error names
-// the whole URL; the span gets it without the query string, credentials
-// or fragment. The caller still gets the original.
-func traceError(err error) error {
-	var urlErr *url.Error
-	if !errors.As(err, &urlErr) {
-		return err
-	}
-	redacted := "(url)"
-	if parsed, parseErr := url.Parse(urlErr.URL); parseErr == nil {
-		parsed.User, parsed.RawQuery, parsed.ForceQuery, parsed.Fragment, parsed.RawFragment = nil, "", false, "", ""
-		redacted = parsed.String()
-	}
-	return &url.Error{Op: urlErr.Op, URL: redacted, Err: urlErr.Err}
+	telemetry.End(span, err)
 }

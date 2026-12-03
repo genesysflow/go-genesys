@@ -13,7 +13,8 @@ import (
 )
 
 // Background runs fn once the handler has returned, without holding up
-// the response - a receipt to send, a webhook to call, a cache to warm:
+// the response - a receipt to send, a cache to warm. It may start before
+// the client has received the response:
 //
 //	ctx.Background(func(ctx context.Context) error {
 //	    return mailer.Send(ctx, receipt)

@@ -232,7 +232,7 @@ func (r *Request) send(method, target string, body any) (*Response, error) {
 
 		resp, err := r.client.Do(req)
 		if err != nil {
-			telemetry.End(span, traceError(err))
+			telemetry.End(span, err)
 			lastErr = err
 			continue
 		}

@@ -135,6 +135,15 @@ func unmarshalJob(ctx context.Context, body []byte) (Job, string, error) {
 	if err != nil {
 		return nil, env.Job, err
 	}
+	if withTimeout, ok := job.(HasTimeout); ok && len(pending) > 0 {
+		// A chain link's or batch member's own timeout bounds loading
+		// its models, as the worker's does a job's.
+		if timeout := withTimeout.Timeout(); timeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, timeout)
+			defer cancel()
+		}
+	}
 	if err := loadJobModels(ctx, env.Job, job, pending); err != nil {
 		return nil, env.Job, err
 	}

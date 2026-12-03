@@ -81,7 +81,7 @@ func Trace(provider trace.TracerProvider) http.MiddlewareFunc {
 		if status >= 500 {
 			span.SetStatus(codes.Error, fmt.Sprintf("HTTP %d", status))
 			if err != nil {
-				span.RecordError(err)
+				span.RecordError(telemetry.Redact(err))
 			}
 		}
 		span.End()

@@ -42,7 +42,7 @@ follows it: `database.Context(ctx.Context())` for the ORM,
 `client.New().WithContext(ctx.Context())` for HTTP calls, and
 `queue.Dispatch(ctx.Context(), q, job)` for jobs. Never hand the
 `*http.Context` itself to a goroutine; use `ctx.Background(fn)` for work
-after the response, or dispatch a job.
+that should not hold up the response, or dispatch a job.
 
 In tests, `clock.Freeze(t)` stops the framework's clock and `Travel` moves
 it, so timestamps, expiries and delayed jobs can be tested without waiting.

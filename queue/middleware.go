@@ -94,6 +94,9 @@ type UniqueID interface {
 // ReleaseUniqueLock share: the job's UniqueID, or its registered name
 // plus a payload hash.
 func uniqueKeyFor(job Job) (string, error) {
+	// The job alone: a dispatch context's trace must not make two
+	// identical jobs differ.
+	job, _ = unwrap(job)
 	name, body, err := marshalJob(job)
 	if err != nil {
 		return "", err
