@@ -3,12 +3,14 @@ package queue
 import (
 	"bytes"
 	"context"
+	"encoding"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/genesysflow/go-genesys/database"
 )
@@ -81,14 +83,40 @@ func modelFieldsOf(t reflect.Type) ([]modelField, error) {
 			err = fmt.Errorf("queue: %s embeds %s with queue:\"model\"; give it a field name so the payload holds only its key", t.Name(), field.Name)
 			break
 		}
-		name := field.Name
-		if tag := strings.Split(field.Tag.Get("json"), ",")[0]; tag == "-" {
+		tag := field.Tag.Get("json")
+		if tag == "-" {
 			err = fmt.Errorf("queue: %s.%s is tagged queue:\"model\" but json:\"-\" leaves it out of the payload", t.Name(), field.Name)
 			break
-		} else if tag != "" {
-			name = tag
 		}
+		if name, _, _ := strings.Cut(tag, ","); name != "" && !validJSONName(name) {
+			// encoding/json would ignore the name and use the field's.
+			err = fmt.Errorf("queue: %s.%s is tagged queue:\"model\" with json name %q, which encoding/json does not accept", t.Name(), field.Name, name)
+			break
+		}
+		if keyType, ok := database.KeyTypeOf(field.Type.Elem()); ok && encodesAsObject(keyType) {
+			// Its key would look like a whole model stored before the
+			// field was tagged.
+			err = fmt.Errorf("queue: %s.%s is tagged queue:\"model\" but %s's key, a %s, encodes as a JSON object", t.Name(), field.Name, field.Type.Elem().Name(), keyType)
+			break
+		}
+		name, _ := jsonName(field)
 		fields = append(fields, modelField{name: name, index: field.Index, model: field.Type.Elem()})
+	}
+	if err == nil && len(fields) > 0 {
+		// A name another field also encodes under: encoding/json would
+		// drop both, and the key would land on the other's value.
+		seen := map[string]int{}
+		for i := range t.NumField() {
+			if name, ok := jsonName(t.Field(i)); ok {
+				seen[name]++
+			}
+		}
+		for _, field := range fields {
+			if seen[field.name] > 1 {
+				err = fmt.Errorf("queue: %s has more than one field encoded as %q, one of them tagged queue:\"model\"", t.Name(), field.name)
+				break
+			}
+		}
 	}
 	if err == nil && len(fields) > 0 && (t.Implements(jsonMarshaler) || reflect.PointerTo(t).Implements(jsonMarshaler)) {
 		// storeModels rewrites the default encoding; a custom one could
@@ -102,6 +130,63 @@ func modelFieldsOf(t reflect.Type) ([]modelField, error) {
 	modelFieldCache.Store(t, fields)
 	return fields, nil
 }
+
+// jsonName is the name encoding/json gives a job's own field, and whether
+// it encodes the field under a name at all - an embedded struct without
+// a name has its fields promoted instead.
+func jsonName(field reflect.StructField) (string, bool) {
+	tag := field.Tag.Get("json")
+	if tag == "-" {
+		return "", false
+	}
+	name, _, _ := strings.Cut(tag, ",")
+	if !validJSONName(name) {
+		name = ""
+	}
+	if field.Anonymous && name == "" {
+		t := field.Type
+		if t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+		if t.Kind() == reflect.Struct {
+			return "", false
+		}
+	}
+	if !field.IsExported() && !field.Anonymous {
+		return "", false
+	}
+	if name == "" {
+		name = field.Name
+	}
+	return name, true
+}
+
+// validJSONName reports whether encoding/json accepts name as a field's
+// name - its own rule, which ignores any other.
+func validJSONName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, c := range name {
+		switch {
+		case strings.ContainsRune("!#$%&()*+-./:;<=>?@[]^_{|}~ ", c):
+		case !unicode.IsLetter(c) && !unicode.IsDigit(c):
+			return false
+		}
+	}
+	return true
+}
+
+// encodesAsObject reports whether a key of type t encodes as a JSON
+// object: a struct or a map that does not encode itself as text.
+func encodesAsObject(t reflect.Type) bool {
+	if t.Kind() != reflect.Struct && t.Kind() != reflect.Map {
+		return false
+	}
+	return !t.Implements(textMarshaler) && !reflect.PointerTo(t).Implements(textMarshaler)
+}
+
+var textMarshaler = reflect.TypeFor[encoding.TextMarshaler]()
 
 // taggedWithin names a `queue:"model"` field an embedded struct of type t
 // would promote into the job, or returns "".

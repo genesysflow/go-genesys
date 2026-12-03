@@ -50,7 +50,19 @@ func Trace(provider trace.TracerProvider) http.MiddlewareFunc {
 		fiberCtx.SetContext(spanCtx)
 		defer fiberCtx.SetContext(previous)
 
+		// A panic unwinding past here - with Recover registered outside
+		// Trace - still ends the span, as a 500, and keeps unwinding.
+		finished := false
+		defer func() {
+			if !finished {
+				span.SetAttributes(attribute.Int("http.response.status_code", 500))
+				span.SetStatus(codes.Error, "panic")
+				span.End()
+			}
+		}()
+
 		err := next()
+		finished = true
 
 		// As for the request log: an error returned down the chain is
 		// rendered after this returns, so its status is the one the error

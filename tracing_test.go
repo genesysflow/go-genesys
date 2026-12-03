@@ -22,6 +22,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 func recordingProvider(t *testing.T) (*sdktrace.TracerProvider, *tracetest.SpanRecorder) {
@@ -347,4 +348,60 @@ func TestWithTracingSpansEachRunOfACommand(t *testing.T) {
 			assert.False(t, span.Parent().IsValid(), "each run is a trace of its own, not a child of the run before")
 		}
 	}
+}
+
+// A context the caller gave the command itself is kept, ahead of the
+// root's.
+func TestWithTracingKeepsASubcommandsContext(t *testing.T) {
+	provider, _ := recordingProvider(t)
+	var seen any
+	report := &cobra.Command{
+		Use: "report",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			seen = cmd.Context().Value(consoleKey{})
+			return nil
+		},
+	}
+	app := Configure(t.TempDir()).
+		WithTracing(func(contracts.Application) (trace.TracerProvider, error) { return provider, nil }).
+		WithCobra(func(app contracts.Application, root *cobra.Command) { root.AddCommand(report) }).
+		Create()
+	require.NoError(t, app.Boot())
+	t.Cleanup(func() { _ = app.Terminate() })
+
+	report.SetContext(context.WithValue(context.Background(), consoleKey{}, "subcommand"))
+	require.NoError(t, container.MustResolve[*console.Kernel](app).Handle([]string{"report"}))
+	assert.Equal(t, "subcommand", seen)
+}
+
+// shutdownRecorder is a provider that notes the deadline it was shut
+// down within.
+type shutdownRecorder struct {
+	noop.TracerProvider
+	deadline time.Time
+}
+
+// Shutdown notes the first call: the container calls it again as it
+// shuts down.
+func (p *shutdownRecorder) Shutdown(ctx context.Context) error {
+	if p.deadline.IsZero() {
+		p.deadline, _ = ctx.Deadline()
+	}
+	return nil
+}
+
+// Flushing traces at termination stays within the termination's deadline.
+func TestWithTracingFlushesWithinTheShutdownDeadline(t *testing.T) {
+	provider := &shutdownRecorder{}
+	app := Configure(t.TempDir()).
+		WithTracing(func(contracts.Application) (trace.TracerProvider, error) { return provider, nil }).
+		Create()
+	require.NoError(t, app.Boot())
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	_ = app.TerminateWithContext(ctx)
+	require.False(t, provider.deadline.IsZero(), "shut down")
+	assert.False(t, provider.deadline.After(deadline), "not given more time than the shutdown had")
 }

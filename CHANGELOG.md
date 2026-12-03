@@ -122,8 +122,10 @@ All notable changes to Go-Genesys are documented here. The format follows
   lookup is retried. Lookups run within the job's timeout, a budget of
   their own before the handler's. Payloads holding the whole model still
   load. A misplaced tag - on a field that is not a named pointer to a
-  model, inside an embedded struct, or in a job with its own
-  `MarshalJSON` - panics at `RegisterJob`. Keys come back as the model's
+  model, inside an embedded struct, in a job with its own `MarshalJSON`,
+  with a JSON name `encoding/json` would ignore or another field shares,
+  or on a model whose key encodes as a JSON object - panics at
+  `RegisterJob`. Keys come back as the model's
   key type, so binary and UUID keys find their rows.
 - **`clock`**: `clock.Now()` is the time the framework reads for
   timestamps, cache expiries, signed URLs, sessions, tokens and delayed
@@ -136,6 +138,9 @@ All notable changes to Go-Genesys are documented here. The format follows
   application waits for it (`http.BackgroundGrace`, 30s) when it
   terminates, before it flushes its traces;
   `http.WaitForBackground(ctx, app)` waits for it elsewhere.
+- **`foundation.Application.TerminatingContext(fn)`** registers a
+  termination callback that receives the shutdown's context, for work
+  that must finish within its deadline. Flushing traces uses it.
 - **SES and Resend mail drivers.** `driver: ses` sends raw MIME through
   Amazon SES v2 with the standard AWS configuration (`mail.ses_region`
   optional). `driver: resend` posts to Resend's API with

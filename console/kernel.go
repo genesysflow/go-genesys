@@ -88,10 +88,15 @@ func (k *Kernel) execute(args []string) error {
 		return k.rootCmd.Execute()
 	}
 
-	// Keep a context the caller gave the root command - a deadline, values.
-	base := k.rootCmd.Context()
+	// Keep a context the caller gave the command, or the root - a
+	// deadline, values.
+	root := k.rootCmd.Context()
+	if root == nil {
+		root = context.Background()
+	}
+	base := cmd.Context()
 	if base == nil {
-		base = context.Background()
+		base = root
 	}
 	ctx, span := telemetry.StartRoot(base, provider, "console "+cmd.Name(), trace.SpanKindInternal,
 		attribute.String("genesys.command", cmd.CommandPath()))
@@ -103,7 +108,7 @@ func (k *Kernel) execute(args []string) error {
 	cmd.SetContext(ctx)
 	err = k.rootCmd.ExecuteContext(ctx)
 	cmd.SetContext(previous)
-	k.rootCmd.SetContext(base)
+	k.rootCmd.SetContext(root)
 	telemetry.End(span, err)
 	return err
 }

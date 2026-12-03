@@ -382,11 +382,12 @@ func (b *Builder) tracer(app *foundation.Application) trace.TracerProvider {
 		panic("genesys: WithTracing: " + err.Error())
 	}
 	if flusher, ok := provider.(interface{ Shutdown(context.Context) error }); ok {
-		app.Terminating(func(contracts.Application) {
+		app.TerminatingContext(func(ctx context.Context, _ contracts.Application) {
 			// Background work still running would lose the spans it ends
-			// after the provider shuts down.
-			http.WaitForBackground(context.Background(), app)
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			// after the provider shuts down. Both stay within the
+			// shutdown's deadline, and the flush within 5s of it.
+			http.WaitForBackground(ctx, app)
+			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
 			if err := flusher.Shutdown(ctx); err != nil {
 				app.GetLogger().Error("Flushing traces failed", "error", err.Error())

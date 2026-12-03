@@ -273,3 +273,43 @@ func TestRegisterJobCallsTheFactoryOnce(t *testing.T) {
 	queue.RegisterJob("counted.job", func() queue.Job { calls++; return &publishPost{} })
 	assert.Equal(t, 1, calls)
 }
+
+type badJSONName struct {
+	//lint:ignore SA5008 a JSON name encoding/json rejects is what this job is for
+	Post *queuedPost `json:"po'st" queue:"model"`
+}
+
+func (badJSONName) Handle() error { return nil }
+
+// clashingNames encodes Post under Draft, the name Draft has already.
+type clashingNames struct {
+	Post  *queuedPost `json:"Draft" queue:"model"`
+	Draft string
+}
+
+func (clashingNames) Handle() error { return nil }
+
+// pointKey is a key that encodes as a JSON object.
+type pointKey struct{ X, Y int }
+
+type pointKeyed struct {
+	ID pointKey `db:"id"`
+}
+
+type objectKeyed struct {
+	Row *pointKeyed `json:"row" queue:"model"`
+}
+
+func (objectKeyed) Handle() error { return nil }
+
+// What encoding/json would do differently from the queue is refused when
+// the job is registered: a name it ignores, a name two fields share, a
+// key that reads like a whole model.
+func TestModelFieldsRefuseWhatJSONWouldEncodeDifferently(t *testing.T) {
+	assert.PanicsWithError(t, `queue: badJSONName.Post is tagged queue:"model" with json name "po'st", which encoding/json does not accept`,
+		func() { queue.RegisterJobType(&badJSONName{}) })
+	assert.PanicsWithError(t, `queue: clashingNames has more than one field encoded as "Draft", one of them tagged queue:"model"`,
+		func() { queue.RegisterJobType(&clashingNames{}) })
+	assert.PanicsWithError(t, `queue: objectKeyed.Row is tagged queue:"model" but pointKeyed's key, a queue_test.pointKey, encodes as a JSON object`,
+		func() { queue.RegisterJobType(&objectKeyed{}) })
+}
