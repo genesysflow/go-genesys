@@ -33,6 +33,20 @@ func load(dir string, env []string, patterns []string) ([]*packages.Package, err
 	if err != nil {
 		return nil, err
 	}
+	if len(pkgs) == 0 {
+		// Asked for export data, go/packages drops a failed `go list` -
+		// one that cannot resolve the module graph, say - and reports no
+		// packages. Listing again without it returns the go command's
+		// error; if that also finds nothing, nothing matched.
+		listed, err := packages.Load(&packages.Config{Mode: packages.NeedName, Dir: dir, Env: env}, patterns...)
+		if err != nil {
+			return nil, loadError([]string{err.Error()})
+		}
+		if len(listed) > 0 {
+			return nil, loadError([]string{"go list found packages but listed none with export data"})
+		}
+		return nil, nil
+	}
 
 	var problems []string
 	note := func(msg string) {

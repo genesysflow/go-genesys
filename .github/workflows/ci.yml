@@ -49,6 +49,11 @@ jobs:
             echo "gofmt needed on:" && echo "$unformatted" && exit 1
           fi
 
+      # The whole module graph, not only what the build imports: the vet
+      # tests resolve the framework from a temporary module offline.
+      - name: Download dependencies
+        run: go mod download
+
       - name: Build
         run: go build ./...
 
