@@ -192,6 +192,35 @@ func TestAnApplicationThatDoesNotCompileIsAnError(t *testing.T) {
 	assert.ErrorIs(t, err, ErrLoad)
 }
 
+// A requirement the go command cannot resolve - here one no package
+// imports, absent from the module cache, with the proxy off - stops
+// `go list` before it lists a package. That is an error, not a clean
+// report.
+func TestAnUnresolvableRequirementIsAnError(t *testing.T) {
+	if testing.Short() {
+		t.Skip("lists a module")
+	}
+	dir := seededApp(t)
+	gomod := filepath.Join(dir, "go.mod")
+	content, err := os.ReadFile(gomod)
+	require.NoError(t, err)
+	content = append(content, "\nrequire example.invalid/unresolvable v1.0.0\n"...)
+	require.NoError(t, os.WriteFile(gomod, content, 0o600))
+
+	_, err = Run(dir, offlineTemp())
+	require.ErrorIs(t, err, ErrLoad)
+	assert.Contains(t, err.Error(), "example.invalid/unresolvable")
+}
+
+// A module with no packages has nothing to report.
+func TestAModuleWithNoPackagesIsClean(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.test/empty\n\ngo 1.26\n"), 0o600))
+	report, err := Run(dir, offlineTemp())
+	require.NoError(t, err)
+	assert.Empty(t, report.Findings)
+}
+
 // vet reads models from types, modelgen from source, the database
 // package by reflection: three readings of one set of rules. The
 // example's generated descriptors pin vet's reading to modelgen's.

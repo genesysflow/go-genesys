@@ -75,7 +75,9 @@ All notable changes to Go-Genesys are documented here. The format follows
   one place.
 - **`genesys vet`** checks route, view, relation, column and config
   names, and `auth.Authorize` route parameters, that are spelled as
-  strings, reporting only what it can prove. It adds
+  strings, reporting only what it can prove. An application that does
+  not compile, or whose dependencies the go command cannot resolve, is
+  an error rather than a clean report. It adds
   `golang.org/x/tools` as a dependency of the CLI (no runtime package
   imports it).
 - **Context through the framework.** A request's context

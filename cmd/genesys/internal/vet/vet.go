@@ -59,8 +59,9 @@ type Report struct {
 	Skipped  []string
 }
 
-// ErrLoad is returned when the application does not type-check: its
-// references cannot be resolved until it does.
+// ErrLoad is returned when the application does not type-check, or its
+// dependencies cannot be resolved: its references cannot be resolved
+// until it does.
 var ErrLoad = errors.New("vet: the application does not compile")
 
 // Run checks the main module's packages matching patterns ("./..." when
