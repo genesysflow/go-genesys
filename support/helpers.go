@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/genesysflow/go-genesys/clock"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
 )
@@ -280,7 +281,7 @@ func (p *PathHelper) IsFile(path string) bool {
 
 // Now returns the current time.
 func Now() time.Time {
-	return time.Now()
+	return clock.Now()
 }
 
 // Sleep pauses for the given duration.

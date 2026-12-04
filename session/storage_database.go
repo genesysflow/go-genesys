@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/genesysflow/go-genesys/clock"
 	"github.com/genesysflow/go-genesys/database/schema"
 	"github.com/genesysflow/go-genesys/query"
 	"github.com/gofiber/fiber/v3"
@@ -45,7 +46,7 @@ func (s *DatabaseStorage) Get(key string) ([]byte, error) {
 		}
 		return nil, err
 	}
-	if expires := toUnix(row["expires_at"]); expires != 0 && time.Now().Unix() >= expires {
+	if expires := toUnix(row["expires_at"]); expires != 0 && clock.Now().Unix() >= expires {
 		s.Delete(key)
 		return nil, nil
 	}
@@ -66,7 +67,7 @@ func (s *DatabaseStorage) Set(key string, val []byte, exp time.Duration) error {
 	payload := base64.StdEncoding.EncodeToString(val)
 	var expiresAt int64
 	if exp > 0 {
-		expiresAt = time.Now().Add(exp).Unix()
+		expiresAt = clock.Now().Add(exp).Unix()
 	}
 
 	affected, err := s.rows().Where("id", key).Update(map[string]any{
@@ -134,7 +135,7 @@ func (s *DatabaseStorage) Close() error {
 func (s *DatabaseStorage) GC() error {
 	_, err := s.rows().
 		Where("expires_at", "!=", 0).
-		Where("expires_at", "<=", time.Now().Unix()).
+		Where("expires_at", "<=", clock.Now().Unix()).
 		Delete()
 	return err
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/genesysflow/go-genesys/clock"
 	"github.com/genesysflow/go-genesys/query"
 )
 
@@ -95,7 +96,7 @@ func (q *DatabaseQueue) PushOn(queueName string, delay time.Duration, job Job) e
 	if err != nil {
 		return err
 	}
-	now := time.Now().Unix()
+	now := clock.Now().Unix()
 	return q.jobs().Insert(map[string]any{
 		"queue":        queueName,
 		"name":         name,
@@ -115,7 +116,7 @@ func (q *DatabaseQueue) Pop(queueName string) (*ReservedJob, error) {
 	if queueName == "" {
 		queueName = q.queue
 	}
-	now := time.Now().Unix()
+	now := clock.Now().Unix()
 	expired := now - int64(q.retryAfter/time.Second)
 
 	for i := 0; i < 5; i++ {
@@ -169,7 +170,7 @@ func (q *DatabaseQueue) Release(job *ReservedJob, delay time.Duration) error {
 	_, err := q.jobs().Where("id", job.ID).Update(map[string]any{
 		"reserved_at":  nil,
 		"attempts":     job.Attempts,
-		"available_at": time.Now().Add(delay).Unix(),
+		"available_at": clock.Now().Add(delay).Unix(),
 	})
 	return err
 }
@@ -181,7 +182,7 @@ func (q *DatabaseQueue) Fail(job *ReservedJob, jobErr error) error {
 		"name":      job.Name,
 		"payload":   string(job.Payload),
 		"exception": jobErr.Error(),
-		"failed_at": time.Now().Unix(),
+		"failed_at": clock.Now().Unix(),
 	}); err != nil {
 		return err
 	}
@@ -218,7 +219,7 @@ func (q *DatabaseQueue) RetryFailed(id int64) error {
 		return err
 	}
 
-	now := time.Now().Unix()
+	now := clock.Now().Unix()
 	if err := q.jobs().Insert(map[string]any{
 		"queue":        toStringValue(row["queue"]),
 		"name":         toStringValue(row["name"]),

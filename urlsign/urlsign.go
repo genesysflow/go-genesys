@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/genesysflow/go-genesys/clock"
 )
 
 // Signer signs and verifies URLs.
@@ -32,7 +34,7 @@ func (s *Signer) Sign(rawURL string) (string, error) {
 
 // SignTemporary returns a signed URL that expires after ttl.
 func (s *Signer) SignTemporary(rawURL string, ttl time.Duration) (string, error) {
-	return s.sign(rawURL, time.Now().Add(ttl).Unix())
+	return s.sign(rawURL, clock.Now().Add(ttl).Unix())
 }
 
 func (s *Signer) sign(rawURL string, expires int64) (string, error) {
@@ -75,7 +77,7 @@ func (s *Signer) Verify(rawURL string) bool {
 
 	if expiresRaw := query.Get("expires"); expiresRaw != "" {
 		expires, err := strconv.ParseInt(expiresRaw, 10, 64)
-		if err != nil || time.Now().Unix() > expires {
+		if err != nil || clock.Now().Unix() > expires {
 			return false
 		}
 	}

@@ -385,13 +385,18 @@ func (k *Kernel) RunWithGracefulShutdown(addr string, timeout time.Duration) err
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
+	// Stop taking requests and let those in flight finish, then the work
+	// they left running in the background, and only then tear down the
+	// services both use - all within the one deadline.
+	shutdownErr := k.fiber.ShutdownWithContext(ctx)
+	WaitForBackground(ctx, k.app)
+
 	// Terminate the application
 	// Note: We ignore the error here as samber/do may return non-critical marshaling errors
 	_ = k.app.TerminateWithContext(ctx)
 
-	// Shutdown Fiber
-	if err := k.fiber.ShutdownWithContext(ctx); err != nil {
-		return fmt.Errorf("server shutdown failed: %w", err)
+	if shutdownErr != nil {
+		return fmt.Errorf("server shutdown failed: %w", shutdownErr)
 	}
 
 	if k.logger != nil {

@@ -46,6 +46,17 @@ resp, err = client.New().WithHeader("Content-Type", "text/plain").Post(url, "raw
 responses are returned immediately (client errors will not succeed on
 retry).
 
+## Context
+
+`WithContext` ties the request to a context: it stops when the context
+is cancelled, including while waiting between retries. With tracing on,
+each attempt is a span and the request carries `traceparent` to the
+service it calls:
+
+```go
+resp, err := client.New().WithContext(ctx.Context()).Get("https://api.example.com/rates")
+```
+
 ## Response helpers
 
 ```go

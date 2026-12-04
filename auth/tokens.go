@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/genesysflow/go-genesys/clock"
 	"github.com/genesysflow/go-genesys/database"
 	"github.com/genesysflow/go-genesys/database/schema"
 	"github.com/genesysflow/go-genesys/http"
@@ -55,7 +56,7 @@ func (t *PersonalAccessToken) Cannot(ability string) bool {
 
 // Expired reports whether the token's expiry has passed.
 func (t *PersonalAccessToken) Expired() bool {
-	return t.ExpiresAt != nil && time.Now().After(*t.ExpiresAt)
+	return t.ExpiresAt != nil && clock.Now().After(*t.ExpiresAt)
 }
 
 // CreatePersonalAccessTokensTable creates the table the repository uses.
@@ -143,7 +144,7 @@ func (r *TokenRepository) Create(tokenable Authenticatable, name string, abiliti
 		return "", nil, err
 	}
 
-	now := time.Now().UTC()
+	now := clock.Now().UTC()
 	values := map[string]any{
 		"tokenable_type": tokenableType(tokenable),
 		"tokenable_id":   id,
@@ -218,7 +219,7 @@ func (r *TokenRepository) Find(plaintext string) (*PersonalAccessToken, error) {
 
 	// Recording the use must not fail the request: the token is valid
 	// whether or not the bookkeeping write lands.
-	now := time.Now().UTC()
+	now := clock.Now().UTC()
 	if _, err := r.query().Where("id", token.ID).Update(map[string]any{
 		"last_used_at": now,
 		"updated_at":   now,
@@ -281,7 +282,7 @@ func (r *TokenRepository) ListFor(tokenable Authenticatable) ([]PersonalAccessTo
 func (r *TokenRepository) PruneExpired() (int64, error) {
 	return r.query().
 		WhereNotNull("expires_at").
-		Where("expires_at", "<", time.Now().UTC()).
+		Where("expires_at", "<", clock.Now().UTC()).
 		Delete()
 }
 

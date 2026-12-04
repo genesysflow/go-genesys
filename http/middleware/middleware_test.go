@@ -1,6 +1,7 @@
 package middleware_test
 
 import (
+	"context"
 	"encoding/base64"
 	"io"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/genesysflow/go-genesys/database"
 	"github.com/genesysflow/go-genesys/foundation"
 	genhttp "github.com/genesysflow/go-genesys/http"
 	"github.com/genesysflow/go-genesys/http/middleware"
@@ -341,3 +343,35 @@ func (l *statusRecorder) Info(msg string, fields ...any) {
 		}
 	}
 }
+
+// The deadline Timeout sets reaches an ORM query given the request's
+// context, which then fails rather than running past it.
+func TestTimeoutStopsAnORMQuery(t *testing.T) {
+	manager := database.NewManager(database.Config{
+		Default:     "test",
+		Connections: map[string]database.ConnectionConfig{"test": {Driver: "sqlite", Database: ":memory:"}},
+	})
+	t.Cleanup(func() {
+		database.SetDefault(nil)
+		manager.Close()
+	})
+	database.SetDefault(manager)
+	_, err := manager.Statement(`CREATE TABLE widgets (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TIMESTAMP, updated_at TIMESTAMP)`)
+	require.NoError(t, err)
+
+	k := newKernel(t)
+	k.Use(middleware.Timeout(time.Millisecond))
+	var queryErr error
+	k.GET("/widgets", func(ctx *genhttp.Context) error {
+		<-ctx.Context().Done() // the handler is slow; the deadline passes
+		_, queryErr = database.All[widget](database.Context(ctx.Context()))
+		return queryErr
+	})
+
+	resp, err := k.Fiber().Test(httptest.NewRequest("GET", "/widgets", nil), fiber.TestConfig{Timeout: 0})
+	require.NoError(t, err)
+	assert.Equal(t, 408, resp.StatusCode)
+	assert.ErrorIs(t, queryErr, context.DeadlineExceeded)
+}
+
+type widget struct{ database.Model }

@@ -3,8 +3,8 @@ package queue
 import (
 	"fmt"
 	"sync"
-	"time"
 
+	"github.com/genesysflow/go-genesys/clock"
 	"github.com/genesysflow/go-genesys/query"
 )
 
@@ -107,7 +107,7 @@ func (r *DatabaseBatchRepository) Insert(id string, total int) error {
 		"total_jobs":     total,
 		"completed_jobs": 0,
 		"failed_jobs":    0,
-		"created_at":     time.Now().UTC(),
+		"created_at":     clock.Now().UTC(),
 	})
 }
 

@@ -1,6 +1,7 @@
 package http
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/genesysflow/go-genesys/container"
@@ -22,11 +23,29 @@ type Context struct {
 	route    *Route
 	aborted  bool
 	next     func() error
+
+	// background is the work Background queued, started once the handler
+	// has returned.
+	background []func()
 }
 
 // NewContext creates a new Context.
 func NewContext(fiberCtx fiber.Ctx, app contracts.Application) *Context {
 	return &newRequestState(fiberCtx, app).ctx
+}
+
+// Context returns the request's standard context - the one the Timeout
+// middleware puts a deadline on and tracing puts the request's span in.
+// Pass it to the ORM, the HTTP client and the queue so they stop with the
+// request and join its trace:
+//
+//	post, err := database.Find[Post](id, database.Context(ctx.Context()))
+//
+// Hand work that outlives the request a context of its own (see
+// Background), never this one or ctx itself: Fiber reuses ctx once the
+// handler returns.
+func (c *Context) Context() context.Context {
+	return c.fiberCtx.Context()
 }
 
 // Request returns the HTTP request.

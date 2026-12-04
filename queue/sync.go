@@ -1,6 +1,13 @@
 package queue
 
-import "time"
+import (
+	"context"
+	"time"
+
+	"github.com/genesysflow/go-genesys/telemetry"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+)
 
 // SyncQueue is a synchronous queue driver.
 // It executes jobs immediately in the dispatching goroutine.
@@ -11,10 +18,23 @@ func NewSyncQueue() *SyncQueue {
 	return &SyncQueue{}
 }
 
-// Push executes the job immediately. Inline runs settle in one shot,
-// so batch wrappers report their outcome right away.
+// Push executes the job immediately - under the context it was
+// dispatched with, when it was (see Dispatch). Inline runs settle in one
+// shot, so batch wrappers report their outcome right away.
 func (q *SyncQueue) Push(job Job) error {
-	err := job.Handle()
+	job, ctx := unwrap(job)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	span := trace.SpanFromContext(context.Background())
+	if telemetry.Recording(ctx) {
+		ctx, span = telemetry.Start(ctx, "queue.process "+nameForJob(job), trace.SpanKindInternal,
+			attribute.String("messaging.system", "genesys"),
+			attribute.String("messaging.operation.type", "process"),
+		)
+	}
+	err := handle(ctx, job)
+	telemetry.End(span, err)
 	notifySettled(job, err, false)
 	return err
 }

@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/genesysflow/go-genesys/clock"
 )
 
 // FileStore persists cache entries as JSON files on disk.
@@ -53,7 +55,7 @@ func (s *FileStore) read(key string) (*fileEntry, error) {
 		os.Remove(s.path(key))
 		return nil, nil
 	}
-	if entry.ExpiresAt != 0 && time.Now().Unix() >= entry.ExpiresAt {
+	if entry.ExpiresAt != 0 && clock.Now().Unix() >= entry.ExpiresAt {
 		os.Remove(s.path(key))
 		return nil, nil
 	}
@@ -223,7 +225,7 @@ func (s *FileStore) Flush() error {
 func newFileEntry(value any, ttl time.Duration) fileEntry {
 	entry := fileEntry{Value: value}
 	if ttl > 0 {
-		entry.ExpiresAt = time.Now().Add(ttl).Unix()
+		entry.ExpiresAt = clock.Now().Add(ttl).Unix()
 	}
 	return entry
 }

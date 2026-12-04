@@ -4,6 +4,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/genesysflow/go-genesys/clock"
 )
 
 // MemoryQueue is an in-process queue driver backed by memory. Jobs survive
@@ -59,7 +61,7 @@ func (q *MemoryQueue) PushOn(queueName string, delay time.Duration, job Job) err
 		id:          q.nextID,
 		name:        name,
 		payload:     body,
-		availableAt: time.Now().Add(delay),
+		availableAt: clock.Now().Add(delay),
 	})
 	return nil
 }
@@ -72,7 +74,7 @@ func (q *MemoryQueue) Pop(queue string) (*ReservedJob, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	now := time.Now()
+	now := clock.Now()
 	list := q.jobs[queue]
 	for i, j := range list {
 		if j.availableAt.After(now) {
@@ -105,7 +107,7 @@ func (q *MemoryQueue) Release(job *ReservedJob, delay time.Duration) error {
 		name:        job.Name,
 		payload:     job.Payload,
 		attempts:    job.Attempts,
-		availableAt: time.Now().Add(delay),
+		availableAt: clock.Now().Add(delay),
 	})
 	return nil
 }
@@ -121,7 +123,7 @@ func (q *MemoryQueue) Fail(job *ReservedJob, jobErr error) error {
 		Name:      job.Name,
 		Payload:   job.Payload,
 		Exception: jobErr.Error(),
-		FailedAt:  time.Now(),
+		FailedAt:  clock.Now(),
 	})
 	return nil
 }
@@ -164,7 +166,7 @@ func (q *MemoryQueue) RetryFailed(id int64) error {
 			id:          q.nextID,
 			name:        f.Name,
 			payload:     f.Payload,
-			availableAt: time.Now(),
+			availableAt: clock.Now(),
 		})
 		return nil
 	}

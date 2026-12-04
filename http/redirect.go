@@ -292,6 +292,16 @@ func (c *Context) Errors() *support.MessageBag {
 	return support.NewMessageBag(messages)
 }
 
+// PresentValidationFailure renders a validation failure the way the router
+// does once the route's middleware has returned - redirecting a browser
+// back to its form - and reports whether it did, with the error the
+// rendering returned. Middleware that must see the response the client
+// gets, such as tracing, calls it on the error next() returned; the router
+// then has nothing left to present.
+func PresentValidationFailure(ctx *Context, err error) (bool, error) {
+	return presentValidationFailure(ctx, err)
+}
+
 // presentValidationFailure renders a validation failure the way the
 // client can use it. Browsers get Laravel's redirect back to the form
 // with the messages and their input flashed; API clients, and browsers

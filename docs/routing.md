@@ -135,6 +135,32 @@ router.Get("/users/{user}", func(ctx *http.Context) error {
 post, err := http.BindModelBy[models.Post](ctx, "slug", "slug")
 ```
 
+The lookup runs under the request's context and skips soft-deleted
+rows. A route without the named parameter is a programming error, so it
+returns an error naming the route rather than a 404.
+
+## Work after the handler
+
+`ctx.Background` runs a function once the handler has returned, without
+holding up the response - though it may start before the client has
+received it, so it is no way to order a webhook after the reply. It gets
+a context that keeps the request's values but is not cancelled with it.
+With tracing on, the work is a span of its own in the request's trace.
+A panic or error is logged, and the application waits for unfinished
+work (up to `http.BackgroundGrace`, 30 seconds) when it shuts down,
+before flushing its traces:
+
+```go
+ctx.Background(func(ctx context.Context) error {
+    return mailer.Send(receipt) // the response does not wait for it
+})
+```
+
+Use a queued job for work that must survive a restart. For concurrent
+work inside a handler, `task.Run(ctx.Context(), fns...)` waits for every
+function. The first error cancels the others, and a panic comes back as
+an error.
+
 ## JSON responses
 
 ```go

@@ -42,7 +42,7 @@ type Application struct {
 
 	bootingCallbacks    []func(contracts.Application)
 	bootedCallbacks     []func(contracts.Application)
-	terminatingCallback []func(contracts.Application)
+	terminatingCallback []func(context.Context, contracts.Application)
 
 	mu sync.RWMutex
 }
@@ -55,7 +55,7 @@ func New(basePath ...string) *Application {
 		config:              config.New(),
 		bootingCallbacks:    make([]func(contracts.Application), 0),
 		bootedCallbacks:     make([]func(contracts.Application), 0),
-		terminatingCallback: make([]func(contracts.Application), 0),
+		terminatingCallback: make([]func(context.Context, contracts.Application), 0),
 	}
 
 	// Set base path
@@ -378,6 +378,16 @@ func (app *Application) Booted(callback func(contracts.Application)) {
 func (app *Application) Terminating(callback func(contracts.Application)) {
 	app.mu.Lock()
 	defer app.mu.Unlock()
+	app.terminatingCallback = append(app.terminatingCallback, func(_ context.Context, app contracts.Application) { callback(app) })
+}
+
+// TerminatingContext registers a callback run during termination with the
+// context TerminateWithContext was given - a graceful shutdown's deadline -
+// for work that must finish within it: flushing traces, say. Callbacks
+// run in the order they were registered, with Terminating's.
+func (app *Application) TerminatingContext(callback func(ctx context.Context, app contracts.Application)) {
+	app.mu.Lock()
+	defer app.mu.Unlock()
 	app.terminatingCallback = append(app.terminatingCallback, callback)
 }
 
@@ -394,7 +404,7 @@ func (app *Application) TerminateWithContext(ctx context.Context) error {
 
 	// Run terminating callbacks
 	for _, callback := range callbacks {
-		callback(app)
+		callback(ctx, app)
 	}
 
 	// Shutdown the container

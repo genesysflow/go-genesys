@@ -1,6 +1,7 @@
 package client_test
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	nethttp "net/http"
@@ -12,6 +13,8 @@ import (
 	"github.com/genesysflow/go-genesys/client"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 func TestGetWithHeadersAndQuery(t *testing.T) {
@@ -114,4 +117,56 @@ func TestClientErrorNotRetried(t *testing.T) {
 	assert.Equal(t, 404, resp.Status())
 	assert.True(t, resp.ClientError())
 	assert.EqualValues(t, 1, calls.Load(), "4xx responses must not be retried")
+}
+
+// A cancelled context stops the request, and stops a retry loop from
+// sleeping through its delays.
+func TestWithContextStopsRequestsAndRetries(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(nethttp.HandlerFunc(func(w nethttp.ResponseWriter, r *nethttp.Request) {
+		hits.Add(1)
+		w.WriteHeader(503)
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := client.New().WithContext(ctx).Get(server.URL)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Zero(t, hits.Load())
+
+	ctx, cancel = context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	_, err = client.New().WithContext(ctx).Retry(5, time.Hour).Get(server.URL)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Less(t, time.Since(started), 5*time.Second)
+	assert.Equal(t, int32(1), hits.Load())
+}
+
+// A failed traced request records its error without the URL's query
+// string; the caller still gets the whole error.
+func TestTracedRequestErrorsLeaveTheQueryOut(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	ctx, parent := provider.Tracer("test").Start(context.Background(), "request")
+	defer parent.End()
+
+	server := httptest.NewServer(nethttp.HandlerFunc(func(nethttp.ResponseWriter, *nethttp.Request) {}))
+	target := server.URL + "/rates?api_key=secret"
+	server.Close() // nothing listens: the request fails in Do
+
+	_, err := client.New().WithContext(ctx).Get(target)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "secret", "the caller's error is untouched")
+
+	spans := recorder.Ended()
+	require.Len(t, spans, 1)
+	assert.NotContains(t, spans[0].Status().Description, "secret")
+	assert.Contains(t, spans[0].Status().Description, "/rates")
+	for _, event := range spans[0].Events() {
+		for _, attr := range event.Attributes {
+			assert.NotContains(t, attr.Value.String(), "secret")
+		}
+	}
 }

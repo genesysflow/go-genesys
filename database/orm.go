@@ -1,12 +1,14 @@
 package database
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
 	"sync"
 	"time"
 
+	"github.com/genesysflow/go-genesys/clock"
 	"github.com/genesysflow/go-genesys/query"
 )
 
@@ -123,6 +125,22 @@ func QueryOn[T any](driver string, executor query.Executor) *ModelQuery[T] {
 		executor: executor,
 		meta:     meta,
 	}
+}
+
+// WithContext runs the query - and the queries that eager-load its
+// relations - under ctx, so a cancelled request stops it:
+//
+//	posts, err := database.Query[Post]().WithContext(ctx).With("Author").Get()
+//
+// database.Query[Post](database.Context(ctx)) does the same, and also
+// joins a transaction ctx carries.
+func (q *ModelQuery[T]) WithContext(ctx context.Context) *ModelQuery[T] {
+	if q.err != nil || q.builder == nil {
+		return q
+	}
+	q.executor = query.WithContext(ctx, q.executor)
+	q.builder.WithContext(ctx)
+	return q
 }
 
 // With eager-loads the given relation paths alongside the query results,
@@ -314,7 +332,7 @@ func (q *ModelQuery[T]) Delete() (int64, error) {
 	}
 	q.applySoftDeleteScope()
 	if q.meta != nil && q.meta.softDeletes {
-		now := time.Now().UTC().Truncate(time.Second)
+		now := clock.Now().UTC().Truncate(time.Second)
 		values := map[string]any{"deleted_at": now}
 		if _, ok := q.meta.byCol["updated_at"]; ok {
 			values["updated_at"] = now // only models that carry the column
@@ -529,7 +547,7 @@ func DeleteModel[T any](model *T, scope ...*TxScope) error {
 		return err
 	}
 	if meta.softDeletes {
-		now := time.Now().UTC().Truncate(time.Second)
+		now := clock.Now().UTC().Truncate(time.Second)
 		markDeletedAt(meta, model, &now)
 	}
 	return fireModelEvent(model, eventDeleted)
@@ -558,7 +576,7 @@ func setPK[T any](meta *modelMeta, model *T, id int64) {
 
 // touchTimestamps fills created_at (on insert) and updated_at.
 func touchTimestamps[T any](meta *modelMeta, model *T, creating bool) {
-	now := time.Now().UTC().Truncate(time.Second)
+	now := clock.Now().UTC().Truncate(time.Second)
 	v := reflect.ValueOf(model).Elem()
 	for _, f := range meta.fields {
 		if f.isCreated && creating {

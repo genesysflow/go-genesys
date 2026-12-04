@@ -10,6 +10,7 @@ import (
 	"github.com/genesysflow/go-genesys/container"
 	"github.com/genesysflow/go-genesys/contracts"
 	"github.com/genesysflow/go-genesys/schedule"
+	"github.com/genesysflow/go-genesys/telemetry"
 	"github.com/spf13/cobra"
 )
 
@@ -57,8 +58,9 @@ func ScheduleRunCommand(app contracts.Application) *cobra.Command {
 // scheduler loop).
 func ScheduleWorkCommand(app contracts.Application) *cobra.Command {
 	return &cobra.Command{
-		Use:   "schedule:work",
-		Short: "Run the scheduler in the foreground, evaluating every minute",
+		Use:         "schedule:work",
+		Annotations: map[string]string{telemetry.Untraced: "true"},
+		Short:       "Run the scheduler in the foreground, evaluating every minute",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			scheduler, err := resolveSchedule(app)
 			if err != nil {

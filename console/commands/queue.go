@@ -12,7 +12,9 @@ import (
 	"github.com/genesysflow/go-genesys/container"
 	"github.com/genesysflow/go-genesys/contracts"
 	"github.com/genesysflow/go-genesys/queue"
+	"github.com/genesysflow/go-genesys/telemetry"
 	"github.com/spf13/cobra"
+	"go.opentelemetry.io/otel/trace"
 )
 
 func resolveQueueConnection(app contracts.Application, name string) (queue.Queue, error) {
@@ -29,8 +31,9 @@ func resolveQueueConnection(app contracts.Application, name string) (queue.Queue
 // QueueWorkCommand creates the queue:work command.
 func QueueWorkCommand(app contracts.Application) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "queue:work",
-		Short: "Process jobs from the queue",
+		Use:         "queue:work",
+		Annotations: map[string]string{telemetry.Untraced: "true"},
+		Short:       "Process jobs from the queue",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			connName, _ := cmd.Flags().GetString("connection")
 			queueName, _ := cmd.Flags().GetString("queue")
@@ -49,6 +52,9 @@ func QueueWorkCommand(app contracts.Application) *cobra.Command {
 			}
 
 			worker := queue.NewWorker(driver)
+			if provider, err := container.Resolve[trace.TracerProvider](app); err == nil {
+				worker.TracerProvider = provider
+			}
 			displayQueue := queueName
 			if strings.Contains(queueName, ",") {
 				for _, entry := range strings.Split(queueName, ",") {
