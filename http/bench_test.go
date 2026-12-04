@@ -41,6 +41,7 @@ func serve(b *testing.B, handler fasthttp.RequestHandler, method, uri string, he
 	// Prime once, so one-off lazy initialisation stays out of the loop
 	// and a broken route fails the benchmark instead of measuring a 404.
 	handler(&fctx)
+	fctx.ResetUserValues()
 	if status := fctx.Response.StatusCode(); status >= 400 {
 		b.Fatalf("%s %s: status %d: %s", method, uri, status, fctx.Response.Body())
 	}
@@ -48,7 +49,11 @@ func serve(b *testing.B, handler fasthttp.RequestHandler, method, uri string, he
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
+		// A server starts every request with fresh user values; Fiber
+		// keeps request locals there (the session ID among them), so
+		// leaving them would carry one request's state into the next.
 		fctx.Response.Reset()
+		fctx.ResetUserValues()
 		handler(&fctx)
 	}
 }
