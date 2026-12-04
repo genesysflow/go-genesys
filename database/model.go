@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +30,13 @@ type Model struct {
 	// original holds the column values as last read from or written to
 	// the database, powering IsDirty/GetDirty and partial updates.
 	original map[string]any
+
+	// pristine stands in for original on a model read from the
+	// database: a pointer to a copy of the model as it was scanned. Most
+	// rows read are never asked what changed, and one copy of the struct
+	// costs far less than boxing every column into a map. The map is
+	// built from it only when asked for. At most one of the two is set.
+	pristine any
 }
 
 // originalHolder is implemented by *Model and promoted to every model
@@ -36,10 +44,27 @@ type Model struct {
 type originalHolder interface {
 	getOriginal() map[string]any
 	setOriginal(map[string]any)
+	getPristine() any
+	setPristine(any)
 }
 
-func (m *Model) getOriginal() map[string]any       { return m.original }
-func (m *Model) setOriginal(values map[string]any) { m.original = values }
+// getOriginal returns the synced column values. A model holding a
+// pristine copy gets a map built from it on each call, so reading a
+// model's history never writes to the model.
+func (m *Model) getOriginal() map[string]any {
+	if m.pristine != nil {
+		meta, err := metaFor(reflect.TypeOf(m.pristine))
+		if err != nil {
+			return nil
+		}
+		return meta.values(reflect.ValueOf(m.pristine), false)
+	}
+	return m.original
+}
+
+func (m *Model) setOriginal(values map[string]any) { m.original, m.pristine = values, nil }
+func (m *Model) getPristine() any                  { return m.pristine }
+func (m *Model) setPristine(snapshot any)          { m.original, m.pristine = nil, snapshot }
 
 // ServerOwned is implemented by *Model and promoted to every model that
 // embeds it. It marks the columns the database owns - the primary key
@@ -86,6 +111,7 @@ type fieldMeta struct {
 	column    string
 	index     []int
 	cast      string // "", "json", or "encrypted" (see casts.go)
+	assign    assignKind
 	isPK      bool
 	isCreated bool
 	isUpdated bool
@@ -98,6 +124,13 @@ type modelMeta struct {
 	byCol       map[string]*fieldMeta
 	pkIndex     int // index into fields, -1 when absent
 	softDeletes bool
+
+	// copySnapshot reports whether a scanned row's dirty-tracking
+	// snapshot can be a copy of the struct (see Model.pristine). A JSON
+	// cast rules it out: its snapshot is the value marshalled at read
+	// time, and a copy shares the live map or slice, so an in-place
+	// change would show up on both sides and never read as dirty.
+	copySnapshot bool
 }
 
 var metaCache sync.Map // reflect.Type -> *modelMeta
@@ -122,6 +155,7 @@ func metaFor(t reflect.Type) (*modelMeta, error) {
 	}
 	collectFields(t, nil, meta)
 
+	meta.copySnapshot = true
 	for i := range meta.fields {
 		f := &meta.fields[i]
 		meta.byCol[f.column] = f
@@ -130,6 +164,9 @@ func metaFor(t reflect.Type) (*modelMeta, error) {
 		}
 		if f.isDeleted {
 			meta.softDeletes = true
+		}
+		if f.cast == castJSON {
+			meta.copySnapshot = false
 		}
 	}
 
@@ -190,6 +227,7 @@ func collectFields(t reflect.Type, parentIndex []int, meta *modelMeta) {
 			column:    column,
 			index:     index,
 			cast:      cast,
+			assign:    assignKindFor(field.Type),
 			isPK:      column == "id",
 			isCreated: column == "created_at",
 			isUpdated: column == "updated_at",
@@ -300,38 +338,149 @@ func scanRowsIntoType(rows *sql.Rows, structType reflect.Type) (reflect.Value, e
 		return results, err
 	}
 
+	// Columns are matched to fields once for the result set rather than
+	// once per row; nil marks a column the model does not map.
+	fields := make([]*fieldMeta, len(columns))
+	for i, column := range columns {
+		fields[i] = meta.byCol[column]
+	}
+	tracksOriginal := reflect.PointerTo(structType).Implements(originalHolderType)
+
+	// One scan buffer serves every row: Scan overwrites each destination,
+	// and database/sql hands *any destinations their own copy of the
+	// driver's bytes, so nothing read from one row aliases the next.
+	values := make([]any, len(columns))
+	pointers := make([]any, len(columns))
+	for i := range values {
+		pointers[i] = &values[i]
+	}
+
+	n := 0
 	for rows.Next() {
-		values := make([]any, len(columns))
-		pointers := make([]any, len(columns))
-		for i := range values {
-			pointers[i] = &values[i]
-		}
 		if err := rows.Scan(pointers...); err != nil {
 			return results, err
 		}
 
-		item := reflect.New(structType).Elem()
-		for i, column := range columns {
-			field, ok := meta.byCol[column]
-			if !ok {
+		// Each row is decoded straight into its place in the result
+		// slice, not into a separate struct that is then copied in.
+		results.Grow(1)
+		results.SetLen(n + 1)
+		item := results.Index(n)
+		item.SetZero()
+
+		for i, field := range fields {
+			if field == nil {
 				continue
 			}
+			var err error
 			if field.cast != "" {
-				if err := assignCastValue(item.FieldByIndex(field.index), values[i], field.cast); err != nil {
-					return results, fmt.Errorf("database: column %q: %w", column, err)
-				}
-				continue
+				err = assignCastValue(item.FieldByIndex(field.index), values[i], field.cast)
+			} else {
+				err = field.assignValue(item.FieldByIndex(field.index), values[i])
 			}
-			if err := assignValue(item.FieldByIndex(field.index), values[i]); err != nil {
-				return results, fmt.Errorf("database: column %q: %w", column, err)
+			if err != nil {
+				results.SetLen(n) // a row that failed to decode is not a result
+				return results, fmt.Errorf("database: column %q: %w", columns[i], err)
 			}
 		}
-		if holder, ok := item.Addr().Interface().(originalHolder); ok {
-			holder.setOriginal(meta.values(item, false))
+		if tracksOriginal {
+			holder := item.Addr().Interface().(originalHolder)
+			if meta.copySnapshot {
+				pristine := reflect.New(structType)
+				pristine.Elem().Set(item)
+				holder.setPristine(pristine.Interface())
+			} else {
+				holder.setOriginal(meta.values(item, false))
+			}
 		}
-		results.Set(reflect.Append(results, item))
+		n++
 	}
 	return results, rows.Err()
+}
+
+var (
+	originalHolderType = reflect.TypeFor[originalHolder]()
+	scannerType        = reflect.TypeFor[sql.Scanner]()
+	timeType           = reflect.TypeFor[time.Time]()
+)
+
+// assignKind says how a scanned value reaches a field. The common cases
+// - the driver returned exactly the field's kind - are set directly;
+// everything else takes assignValue's general conversion.
+type assignKind uint8
+
+const (
+	assignGeneral assignKind = iota
+	assignTime
+	assignString
+	assignInt
+	assignBool
+	assignFloat
+)
+
+// assignKindFor picks the direct path for a field type, if it has one. A
+// type implementing sql.Scanner always takes the general path, which
+// gives Scan the value - even when its kind would allow a direct set.
+func assignKindFor(t reflect.Type) assignKind {
+	if t == timeType {
+		return assignTime
+	}
+	if reflect.PointerTo(t).Implements(scannerType) {
+		return assignGeneral
+	}
+	switch t.Kind() {
+	case reflect.String:
+		return assignString
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return assignInt
+	case reflect.Bool:
+		return assignBool
+	case reflect.Float32, reflect.Float64:
+		return assignFloat
+	}
+	return assignGeneral
+}
+
+// assignValue sets a scanned value on the field, taking the field's
+// direct path when the value is of the type that path expects. Each
+// direct set stores exactly what assignValue's conversion would have.
+func (f *fieldMeta) assignValue(field reflect.Value, value any) error {
+	switch f.assign {
+	case assignTime:
+		if v, ok := value.(time.Time); ok {
+			*field.Addr().Interface().(*time.Time) = v
+			return nil
+		}
+	case assignString:
+		switch v := value.(type) {
+		case string:
+			field.SetString(v)
+			return nil
+		case []byte:
+			field.SetString(string(v))
+			return nil
+		}
+	case assignInt:
+		if v, ok := value.(int64); ok {
+			field.SetInt(v)
+			return nil
+		}
+	case assignBool:
+		switch v := value.(type) {
+		case bool:
+			field.SetBool(v)
+			return nil
+		case int64:
+			field.SetBool(v != 0)
+			return nil
+		}
+	case assignFloat:
+		if v, ok := value.(float64); ok {
+			field.SetFloat(v)
+			return nil
+		}
+	}
+	return assignValue(field, value)
 }
 
 // timeFormats are the layouts tried when a driver returns timestamps as text.
@@ -348,7 +497,7 @@ var timeFormats = []string{
 // the loosely-typed values drivers return and the field's static type.
 func assignValue(field reflect.Value, value any) error {
 	if value == nil {
-		field.Set(reflect.Zero(field.Type()))
+		field.SetZero()
 		return nil
 	}
 	if b, ok := value.([]byte); ok {
@@ -356,7 +505,7 @@ func assignValue(field reflect.Value, value any) error {
 	}
 
 	// time.Time fields
-	if field.Type() == reflect.TypeOf(time.Time{}) {
+	if field.Type() == timeType {
 		switch v := value.(type) {
 		case time.Time:
 			field.Set(reflect.ValueOf(v))
@@ -413,6 +562,13 @@ func assignValue(field reflect.Value, value any) error {
 		}
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		if v, ok := value.(string); ok {
+			// MySQL's text protocol returns numbers as text. A plain
+			// decimal parses directly; anything else gets Sscanf's
+			// more forgiving reading, as before.
+			if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+				field.SetInt(n)
+				return nil
+			}
 			var n int64
 			if _, err := fmt.Sscanf(v, "%d", &n); err == nil {
 				field.SetInt(n)
@@ -421,6 +577,10 @@ func assignValue(field reflect.Value, value any) error {
 		}
 	case reflect.Float32, reflect.Float64:
 		if v, ok := value.(string); ok {
+			if n, err := strconv.ParseFloat(v, 64); err == nil {
+				field.SetFloat(n)
+				return nil
+			}
 			var n float64
 			if _, err := fmt.Sscanf(v, "%f", &n); err == nil {
 				field.SetFloat(n)

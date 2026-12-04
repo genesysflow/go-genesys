@@ -101,8 +101,15 @@ func Touch[T any](model *T, scope ...*TxScope) error {
 	}
 
 	reflect.ValueOf(model).Elem().FieldByIndex(updatedField.index).Set(reflect.ValueOf(now))
-	if original := GetOriginal(model); original != nil {
-		original["updated_at"] = now
+
+	// The new updated_at is what the database now holds, so the synced
+	// state takes it too - in whichever form the model keeps it.
+	if holder, ok := any(model).(originalHolder); ok {
+		if pristine := holder.getPristine(); pristine != nil {
+			reflect.ValueOf(pristine).Elem().FieldByIndex(updatedField.index).Set(reflect.ValueOf(now))
+		} else if original := holder.getOriginal(); original != nil {
+			original["updated_at"] = now
+		}
 	}
 	return nil
 }

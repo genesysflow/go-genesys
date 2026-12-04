@@ -35,6 +35,12 @@ func GetDirty[T any](model *T) map[string]any {
 	if err != nil {
 		return nil
 	}
+	if holder, ok := any(model).(originalHolder); ok {
+		if pristine := holder.getPristine(); pristine != nil {
+			return meta.dirtyAgainst(reflect.ValueOf(pristine).Elem(), reflect.ValueOf(model).Elem())
+		}
+	}
+
 	current := meta.values(reflect.ValueOf(model).Elem(), false)
 
 	original := GetOriginal(model)
@@ -84,4 +90,41 @@ func columnValuesEqual(a, b any) bool {
 		}
 	}
 	return reflect.DeepEqual(a, b)
+}
+
+// dirtyAgainst is GetDirty for a model holding a pristine copy: it
+// compares the copy and the model field by field, with no snapshot map
+// to build, and agrees with columnValuesEqual on every field. Only models
+// without JSON casts hold a copy, so each column's value is its field's.
+func (m *modelMeta) dirtyAgainst(pristine, current reflect.Value) map[string]any {
+	dirty := make(map[string]any)
+	for i := range m.fields {
+		f := &m.fields[i]
+		before, after := pristine.FieldByIndex(f.index), current.FieldByIndex(f.index)
+		if !fieldValuesEqual(before, after) {
+			dirty[f.column] = after.Interface()
+		}
+	}
+	return dirty
+}
+
+// fieldValuesEqual is columnValuesEqual for two fields of the same type,
+// comparing the common kinds in place rather than boxing them first.
+func fieldValuesEqual(a, b reflect.Value) bool {
+	if a.Type() == timeType {
+		return a.Addr().Interface().(*time.Time).Equal(*b.Addr().Interface().(*time.Time))
+	}
+	switch a.Kind() {
+	case reflect.String:
+		return a.String() == b.String()
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return a.Int() == b.Int()
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return a.Uint() == b.Uint()
+	case reflect.Bool:
+		return a.Bool() == b.Bool()
+	case reflect.Float32, reflect.Float64:
+		return a.Float() == b.Float()
+	}
+	return columnValuesEqual(a.Interface(), b.Interface())
 }
