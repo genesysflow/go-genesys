@@ -2,6 +2,7 @@ package query_test
 
 import (
 	"database/sql"
+	"strings"
 	"testing"
 
 	"github.com/genesysflow/go-genesys/query"
@@ -81,6 +82,36 @@ func TestUnionPlaceholderNumberingOnPostgres(t *testing.T) {
 	assert.Contains(t, sqlStr, "$2", "union bindings renumber after the primary query's")
 	assert.NotContains(t, sqlStr[len(sqlStr)/2:], "$1", "the union half must not restart at $1")
 	assert.Len(t, bindings, 2)
+}
+
+// Only PostgreSQL numbers placeholders. A union compiled for MySQL or
+// SQLite used to come out with $N in the union half, which MySQL rejects.
+func TestUnionPlaceholdersOnMySQLAndSQLite(t *testing.T) {
+	for _, driver := range []string{"mysql", "mariadb", "sqlite"} {
+		other := query.New(driver, nil).Table("archived").Select("name").
+			Where("name", "x").WhereIn("id", 1, 2)
+		sqlStr, bindings := query.New(driver, nil).Table("items").Select("name").
+			Where("name", "a").Union(other).ToSQL()
+		assert.NotContains(t, sqlStr, "$", driver)
+		assert.Equal(t, 4, strings.Count(sqlStr, "?"), driver)
+		assert.Equal(t, []any{"a", "x", 1, 2}, bindings, driver)
+	}
+}
+
+// The SQLite driver takes the fix end to end: a union with bindings on
+// both sides runs and returns rows from each.
+func TestUnionWithBindingsRunsOnSQLite(t *testing.T) {
+	exec := newExtDB(t)
+	_, err := exec.Exec(`INSERT INTO items (name) VALUES ('a'), ('b'), ('c')`)
+	require.NoError(t, err)
+
+	rows, err := query.New("sqlite", exec).Table("items").Select("name").Where("name", "a").
+		Union(query.New("sqlite", exec).Table("items").Select("name").Where("name", "c")).
+		OrderBy("name").Get()
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	assert.Equal(t, "a", rows[0]["name"])
+	assert.Equal(t, "c", rows[1]["name"])
 }
 
 func TestWhereJSON(t *testing.T) {

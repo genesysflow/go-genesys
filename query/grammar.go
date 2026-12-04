@@ -254,7 +254,15 @@ func (g *Grammar) CompileSelect(b *Builder) (string, []any) {
 		} else {
 			sb.WriteString(" UNION ")
 		}
-		g.renumberTo(&sb, neutralizePlaceholders(unionSQL), len(bindings))
+		// The union part is compiled with its own numbering; only
+		// PostgreSQL numbers placeholders, so only there are they
+		// renumbered to follow the bindings already written. The other
+		// drivers take plain ? placeholders, and MySQL rejects $N.
+		if g.postgres {
+			g.renumberTo(&sb, neutralizePlaceholders(unionSQL), len(bindings))
+		} else {
+			sb.WriteString(neutralizePlaceholders(unionSQL))
+		}
 		bindings = append(bindings, unionBindings...)
 	}
 
