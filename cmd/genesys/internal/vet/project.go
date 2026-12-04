@@ -20,6 +20,9 @@ func (v *vetter) loadProject() {
 	configDir := filepath.Join(v.root, "config")
 	if index, err := loadConfig(configDir); err == nil {
 		v.config = index
+		for _, file := range index.files {
+			v.ignoreDirectives(file)
+		}
 	}
 
 	// The views directory is where the view provider looks: view.path,
@@ -45,6 +48,9 @@ func (v *vetter) loadProject() {
 		v.views = &viewIndex{dir: viewsDir, names: map[string]bool{}}
 		for _, name := range names {
 			v.views.names[name] = true
+		}
+		if err := v.loadTemplates(viewsDir); err != nil {
+			v.skip("templates: %v", err)
 		}
 	}
 }
@@ -141,7 +147,11 @@ func (w *walker) routeGuards(route *ast.CallExpr, args []ast.Expr, s scope) {
 			continue
 		}
 		c, ok := w.callee(call)
-		if !ok || !c.is(authPath, "", "Authorize") || len(call.Args) < 2 {
+		if !ok || !c.is(authPath, "", "Authorize") {
+			w.guardHelper(call, s.pathPrefix+path)
+			continue
+		}
+		if len(call.Args) < 2 {
 			continue
 		}
 		param, ok := w.stringValue(call.Args[1])

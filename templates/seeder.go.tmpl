@@ -1,12 +1,16 @@
 package seeders
 
-// {{.Name}} seeds the database. Register it in the SeedServiceProvider:
+// {{.Name}} seeds the database. Register it in bootstrap/app.go:
 //
-//	r.AddFunc("{{.LowerName}}", seeders.{{.Name}})
+//	WithSeeders(func(r *seed.Runner) {
+//	    r.AddFunc("{{.LowerName}}", seeders.{{.Name}})
+//	})
+//
+// then run it with `go run . db:seed`.
 func {{.Name}}() error {
 	// Create records here, e.g. with a factory:
 	//
-	// _, err := userFactory.Create(10)
+	// _, err := factories.UserFactory.Create(10)
 	// return err
 	return nil
 }

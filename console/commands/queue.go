@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/signal"
 	"strconv"
@@ -9,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/genesysflow/go-genesys/clock"
 	"github.com/genesysflow/go-genesys/container"
 	"github.com/genesysflow/go-genesys/contracts"
 	"github.com/genesysflow/go-genesys/queue"
@@ -41,6 +43,8 @@ func QueueWorkCommand(app contracts.Application) *cobra.Command {
 			tries, _ := cmd.Flags().GetInt("tries")
 			once, _ := cmd.Flags().GetBool("once")
 			stopWhenEmpty, _ := cmd.Flags().GetBool("stop-when-empty")
+			quiet, _ := cmd.Flags().GetBool("quiet")
+			out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
 
 			conn, err := resolveQueueConnection(app, connName)
 			if err != nil {
@@ -68,7 +72,18 @@ func QueueWorkCommand(app contracts.Application) *cobra.Command {
 			worker.Sleep = sleep
 			worker.Tries = tries
 			worker.OnError = func(err error) {
-				fmt.Printf("[queue] %v\n", err)
+				// A job's own failure is on its line already; with --quiet
+				// there is no line, so it is reported here.
+				var jobErr *queue.JobError
+				if !quiet && errors.As(err, &jobErr) {
+					return
+				}
+				fmt.Fprintf(errOut, "[queue] %v\n", err)
+			}
+			if !quiet {
+				worker.OnJob = func(result queue.JobResult) {
+					fmt.Fprintln(out, jobLine(clock.Now(), result))
+				}
 			}
 
 			if once {
@@ -82,11 +97,15 @@ func QueueWorkCommand(app contracts.Application) *cobra.Command {
 			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
 
-			fmt.Printf("Processing jobs from the [%s] queue. Press Ctrl+C to stop.\n", displayQueueName(displayQueue))
+			if !quiet {
+				fmt.Fprintf(out, "Processing jobs from the [%s] queue. Press Ctrl+C to stop.\n", displayQueueName(displayQueue))
+			}
 			if err := worker.Run(ctx); err != nil && err != context.Canceled {
 				return err
 			}
-			fmt.Println("Worker stopped gracefully.")
+			if !quiet {
+				fmt.Fprintln(out, "Worker stopped gracefully.")
+			}
 			return nil
 		},
 	}
@@ -97,8 +116,32 @@ func QueueWorkCommand(app contracts.Application) *cobra.Command {
 	cmd.Flags().Int("tries", 3, "Max attempts per job before it is marked failed")
 	cmd.Flags().Bool("once", false, "Process a single job and exit")
 	cmd.Flags().Bool("stop-when-empty", false, "Process jobs until the queue is empty, then exit")
+	cmd.Flags().BoolP("quiet", "q", false, "Print no line per job; errors are still reported")
 
 	return cmd
+}
+
+// jobLine renders one settled job the way queue:work prints it:
+//
+//	2026-08-17 03:00:00 jobs.PublishPost DONE 12ms
+//	2026-08-17 03:00:01 jobs.SendDigest RETRY attempt 1 of 3, again in 5s: smtp timeout
+func jobLine(at time.Time, result queue.JobResult) string {
+	took := result.Duration.Round(time.Millisecond)
+	if took == 0 && result.Duration > 0 {
+		took = result.Duration.Round(time.Microsecond)
+	}
+	var detail string
+	switch result.Status {
+	case queue.JobDone:
+		detail = took.String()
+	case queue.JobRetrying:
+		detail = fmt.Sprintf("attempt %d of %d, again in %s: %v", result.Attempt, result.Tries, result.RetryIn, result.Err)
+	case queue.JobFailed:
+		detail = fmt.Sprintf("attempt %d of %d: %v", result.Attempt, result.Tries, result.Err)
+	case queue.JobDeferred:
+		detail = fmt.Sprintf("another run holds its overlap lock, again in %s (no attempt used)", result.RetryIn)
+	}
+	return fmt.Sprintf("%s %s %s %s", at.Format("2006-01-02 15:04:05"), result.Name, result.Status, detail)
 }
 
 func displayQueueName(name string) string {

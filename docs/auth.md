@@ -18,19 +18,74 @@ func (u *User) GetAuthPassword() string { return u.Password }
 
 ## Wiring
 
-```go
-app.Register(&providers.AuthServiceProvider{
-    UserProvider: auth.NewORMUserProvider[models.User](),
-})
-// Registers the "web" session guard and, because the ORM provider supports
-// tokens, the "api" token guard.
-```
-
-The session guard requires the session middleware:
+In `bootstrap/app.go`, `WithAuth` names where users come from, and
+`WithPolicies` binds each policy to the model it governs:
 
 ```go
-kernel.UseFiber(sessionManager.Middleware())
+genesys.Configure(basePath...).
+    WithAuth(auth.NewORMUserProvider[models.User]()).
+    WithPolicies(
+        auth.PolicyFor[models.Post](&policies.PostPolicy{}),
+        auth.PolicyFor[models.Comment](&policies.CommentPolicy{}),
+    ).
+    WithMiddleware(func(m *genesys.Middleware) {
+        // Who is reading, and the gate for ctx.Can, on every request.
+        m.Append(auth.ResolveUsers(), auth.ShareGate())
+    }).
+    Create()
 ```
+
+The `AuthServiceProvider` the builder registers sets up the guards, each
+named by a constant:
+
+| Guard | Constant | Authenticates with |
+| --- | --- | --- |
+| `"web"` (the default) | `auth.GuardWeb` | the session - a browser signed in with `Attempt` |
+| `"api"` | `auth.GuardAPI` | the user model's own token column (`api_token`), when the user provider implements `auth.TokenUserProvider` - the ORM provider does |
+| `"sanctum"` | `auth.GuardSanctum` | a personal access token issued by the `*auth.TokenRepository` (see [API tokens](#api-tokens)); registered once a database connection exists |
+
+Personal access tokens are checked by `"sanctum"`, not `"api"`: a route
+for them is `auth.Authenticated(auth.Options{Guard: auth.GuardSanctum})`.
+
+Name a guard by its constant. A guard name no provider registered - in
+`auth.Authenticated`, `auth.Guest`, `auth.ResolveUsers`, or the
+provider's `DefaultGuard` - stops `serve` and `route:list` rather than
+answering every guarded request with a 500:
+
+```
+routes: auth.Authenticated: auth: guard [wbe] is not registered (registered: api, web)
+```
+
+So does `"sanctum"` in an application with no database, and a route
+guarded by `auth.Authorize` or `auth.AuthorizeAny` with a policy that is
+not registered for its model. The check runs when the route files
+register through the route provider, as `serve`, `route:list` and
+`apptest.Boot` all do; middleware built anywhere else finds out on its
+first request.
+
+The session guard needs the session, which the HTTP kernel starts from
+the registered `SessionServiceProvider` (see [Sessions](sessions.md)).
+
+A policy `WithPolicies` cannot register - an ability with the wrong
+signature, or one that takes another model than the one it is bound to
+- stops the application at boot. To do more with the gate - `Before`
+hooks, abilities defined by closure - resolve it in a service provider's
+`Boot`:
+
+```go
+func (p *AppServiceProvider) Boot(app contracts.Application) error {
+    gate := container.MustResolve[*auth.Gate](app)
+    gate.Before(func(user auth.Authenticatable, ability string, args ...any) *bool {
+        ...
+    })
+    return nil
+}
+```
+
+An application that registers its providers itself passes
+`&providers.AuthServiceProvider{UserProvider: auth.NewORMUserProvider[models.User]()}`
+to `app.Register`, and its policies with `auth.RegisterPolicy` in a
+provider's `Boot`.
 
 ## Logging in and out
 
@@ -58,7 +113,7 @@ regenerates the session ID on login to prevent fixation.
 
 ```go
 guard := authfacade.Guard()          // default guard
-api := authfacade.Guard("api")       // named guard
+api := authfacade.Guard(auth.GuardSanctum) // named guard
 
 kernel.GET("/profile", Profile, auth.Middleware(guard))
 
@@ -107,8 +162,9 @@ r.Get("/login", login.Show, auth.Guest("/drafts"))
 m.Append(auth.ResolveUsers(), auth.ShareGate())
 ```
 
-`Authenticated` takes `auth.Options{Guard: "api"}` for a named guard. A
-guard that does not exist is a 500 naming it, not an open route.
+`Authenticated` takes `auth.Options{Guard: auth.GuardSanctum}` - or
+`auth.GuardAPI`, `auth.GuardWeb` - for a named guard. A guard that does
+not exist is a 500 naming it, not an open route.
 
 ## Retrieving the authenticated user
 
@@ -198,8 +254,11 @@ implicitly when `$request->user()` hands back your `App\Models\User`.
 
 ## Token guard
 
-Clients send `Authorization: Bearer <token>`; the ORM provider matches it
-against the `api_token` column (configurable via `TokenField`).
+The `"api"` guard (`auth.GuardAPI`): clients send
+`Authorization: Bearer <token>`, and the ORM provider matches it against
+the user's `api_token` column (configurable via `TokenField`). For
+personal access tokens - several per user, each with abilities - use the
+`"sanctum"` guard instead (see [API tokens](#api-tokens)).
 
 ## Gates
 
@@ -223,7 +282,7 @@ if err := gate.Authorize(user, "update-post", post); err != nil {
 }
 ```
 
-Generate policy scaffolds with `go run . make:policy Post`.
+Generate policy scaffolds with `genesys make:policy Post`.
 
 ## Remember Me
 
@@ -260,31 +319,69 @@ err = broker.Consume(email, token, func() error {
 The scaffolded login is rate-limited, keyed by address as well as IP so
 one attacker cannot lock every account out and one office NAT is not one
 bucket. Pass the application's cache store so the limit survives a
-restart and holds across instances:
+restart and holds across instances - set `Limiter` where the generated
+`wiring.go` builds the controller:
 
 ```go
-controller := &auth.Controller{Guard: guard, Limiter: cacheStore}
+return &Controller{
+    Guard:   stateful,
+    Limiter: cacheStore,
+    // ...
+}, nil
 ```
 
-`make:auth` scaffolds the whole flow. The framework does not know your
-user model or how you send mail, so two hooks on the generated
-controller do the parts that are yours - the same way `Create` handles
-registration:
+`make:auth` scaffolds the whole flow into `app/http/auth`, wired in:
+`routes/web.go` calls `appauth.RegisterRoutes(r)`, and `New` in the
+generated `wiring.go` builds the controller from the `"web"` guard
+`WithAuth` turns on. The framework does not know your user model or how
+you send mail, so hooks on the controller do the parts that are yours,
+and `wiring.go` is where to change them:
 
 ```go
-controller := &auth.Controller{
-    // ...
-    Passwords: broker,
-    SendLink: func(email, token string) error {
-        return mail.SendDefault(&appmail.ResetLink{Email: email, URL: resetURL(email, token)})
+return &Controller{
+    Guard: stateful,
+    Users: genesysauth.NewORMUserProvider[models.User](),
+
+    // Registration: the validated form, so the name is kept too.
+    Create: func(req *RegisterRequest, hashed string) (genesysauth.Authenticatable, error) {
+        user := &models.User{Name: req.Name, Email: req.Email, Password: hashed}
+        return user, database.Create(user)
     },
+
+    Passwords: genesysauth.NewPasswordBroker(connection.Driver(), connection, ""),
+
+    // The reset link, mailed through the default mailer - the log
+    // mailer, by default, so it lands in the log.
+    SendLink: func(email, token string) error {
+        path, err := router.URLFor("password.reset")
+        if err != nil {
+            return err
+        }
+        link := appURL + path + "?token=" + url.QueryEscape(token) + "&email=" + url.QueryEscape(email)
+        return mailfacade.Send(mail.NewMessage().
+            To(email).
+            Subject("Reset your password").
+            HTML(`<p><a href="` + html.EscapeString(link) + `">Choose a new password</a></p>`))
+    },
+
     UpdatePassword: func(user genesysauth.Authenticatable, hashed string) error {
-        account := user.(*models.User)
+        account, ok := user.(*models.User)
+        if !ok {
+            return errNotOurUser
+        }
         account.Password = hashed
         return database.Update(account)
     },
-}
+}, nil
 ```
+
+Replace `SendLink`'s message with a mailable of your own when the reset
+mail needs your layout.
+
+The registration form refuses an address already registered with a
+message (`rule.Unique` in `RegisterRequest.Rules`), and the login form's
+"remember me" box calls the guard's `Remember`, which needs the users
+table's `remember_token` column - the generated migration adds it.
 
 `UpdatePassword` runs inside `Consume`, so a token is spent only when
 the password it was issued for was actually changed.
@@ -318,6 +415,10 @@ func (p *PostPolicy) Update(user auth.Authenticatable, post *models.Post) bool {
     return post.AuthorID == user.GetAuthIdentifier()
 }
 
+// With the builder:
+genesys.Configure().WithPolicies(auth.PolicyFor[models.Post](&PostPolicy{}))
+
+// Or on a gate you hold:
 auth.RegisterPolicy[models.Post](gate, &PostPolicy{})
 ```
 
@@ -346,7 +447,11 @@ Decisions follow Laravel's order: before hooks, then an explicitly
 defined ability, then the policy. Anything unanswered is denied.
 
 Registration rejects a bool-returning method whose arguments are wrong -
-that typo would otherwise deny silently for the life of the application.
+that typo would otherwise deny silently for the life of the application -
+and a policy whose abilities take another model than the one it is
+registered for: `auth.RegisterPolicy[models.Project](gate, &TaskPolicy{})`,
+with `TaskPolicy.Update` taking a `*models.Task`, is an error, since no
+check on a project could ever reach it.
 Methods that do not return a bool are helpers and are left alone.
 `auth.PolicyAbilities[models.Post](gate)` lists what resolved.
 
@@ -419,6 +524,23 @@ does not know, or a route without the `{post}` parameter the guard binds.
 Passing a closure instead of a method panics where the route is
 declared, since there is no method name to derive the ability from.
 
+`Authorize` has loaded the model to ask the policy about it. The handler
+takes that one rather than query for it a second time:
+
+```go
+func Update(ctx *http.Context) error {
+    post, err := auth.AuthorizedModel[models.Post](ctx, "post")
+    if err != nil {
+        return err
+    }
+    ...
+}
+```
+
+On a route `Authorize` did not guard, `AuthorizedModel` loads the model
+the way `http.BindModel` does (`AuthorizedModel[M](ctx, "post", "slug")`
+binds on a column, as `BindModelBy` does), a missing one being a 404.
+
 ## API tokens
 
 Personal access tokens, in the shape Sanctum stores them. Create the
@@ -430,8 +552,9 @@ func (m *CreateTokensTable) Up(builder *schema.Builder) error {
 }
 ```
 
-The `AuthServiceProvider` registers a `*auth.TokenRepository` (and a
-`"sanctum"` guard) once a database connection exists:
+The `AuthServiceProvider` registers a `*auth.TokenRepository` (and the
+`"sanctum"` guard, `auth.GuardSanctum`, that checks its tokens) once a
+database connection exists:
 
 ```go
 repository := container.MustResolve[*auth.TokenRepository](app)
@@ -445,12 +568,13 @@ constant-time, so a leaked database hands over nothing usable and a wrong
 token cannot be narrowed down by timing.
 
 ```go
-guard := auth.NewPersonalAccessTokenGuard("api", repository, provider)
-
-kernel.GET("/api/posts", ListPosts,
-    auth.Middleware(guard),
-    auth.RequireAbility("posts:read"))
+r.Middleware(auth.Authenticated(auth.Options{Guard: auth.GuardSanctum})).Group(func(r *http.Router) {
+    r.Get("/api/posts", ListPosts, auth.RequireAbility("posts:read"))
+})
 ```
+
+The guard is `"sanctum"`; `"api"` is the `api_token` column guard above,
+and does not know personal access tokens.
 
 Inside a handler, `auth.TokenFrom(ctx)` returns the token that
 authenticated the request, with `Can`/`Cannot` for its abilities. Other

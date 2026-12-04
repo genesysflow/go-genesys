@@ -36,7 +36,8 @@ func (v *Validator) databaseResolver() DatabaseResolver {
 var identifierPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // registerLaravelRules adds the rules go-playground does not carry:
-// database-backed unique/exists, confirmed, and prohibited.
+// database-backed unique/exists, confirmed, prohibited, and the dates:
+// date_format, after and before.
 func (v *Validator) registerLaravelRules() {
 	// unique keeps go-playground's slice semantics for params that are
 	// not table.column - see uniqueRule.
@@ -44,6 +45,9 @@ func (v *Validator) registerLaravelRules() {
 	_ = v.validate.RegisterValidation("exists", v.existsRule)
 	_ = v.validate.RegisterValidation("confirmed", confirmedRule)
 	_ = v.validate.RegisterValidation("prohibited", prohibitedRule)
+	_ = v.validate.RegisterValidation("date_format", dateFormatRule)
+	_ = v.validate.RegisterValidation("after", dateCompareRule(true))
+	_ = v.validate.RegisterValidation("before", dateCompareRule(false))
 }
 
 // uniqueRule implements Laravel's `unique:table,column[,ignore[,idColumn]]`

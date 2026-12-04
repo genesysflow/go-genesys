@@ -1,11 +1,13 @@
 package client
 
 import (
+	"context"
 	"fmt"
 	"io"
 	nethttp "net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // Fake stubs HTTP responses and records requests - Laravel's
@@ -158,4 +160,70 @@ func (f *Fake) AssertNothingSent(t testingT) {
 func (r *Request) WithFake(fake *Fake) *Request {
 	r.client.Transport = fake
 	return r
+}
+
+// --- fakes beyond one request ----------------------------------------
+
+// TB is the part of testing.TB the fakes need.
+type TB interface {
+	Helper()
+	Cleanup(func())
+	Fatalf(format string, args ...any)
+}
+
+// global is the fake answering every request that has none of its own,
+// while a test has one installed (see FakeAll).
+var global atomic.Pointer[Fake]
+
+// FakeAll answers every request the process sends - from client.New(),
+// client.Get, client.Post, anywhere - until the test ends, Laravel's
+// Http::fake(), and returns it to stub and assert with:
+//
+//	fake := client.FakeAll(t).Respond("https://api.example.com/*", 200, `{"ok":true}`)
+//	// ... the code under test calls client.New().Get(...) ...
+//	fake.AssertSent(t, "GET", "https://api.example.com/rates*")
+//
+// A request with its own fake (WithFake), or whose context carries one
+// (FakeContext), uses that instead.
+//
+// The fake is process-wide, so only one test may hold it at a time: a
+// second test calling FakeAll while one is installed fails at once rather
+// than have the two answer each other's requests. Tests that run in
+// parallel fake per context with FakeContext.
+func FakeAll(t TB) *Fake {
+	t.Helper()
+	fake := NewFake()
+	if !global.CompareAndSwap(nil, fake) {
+		t.Fatalf("client.FakeAll: another test's fake is installed; tests that run in parallel fake per request context with client.FakeContext")
+		return fake
+	}
+	t.Cleanup(func() { global.CompareAndSwap(fake, nil) })
+	return fake
+}
+
+// fakeContextKey carries a fake in a context.
+type fakeContextKey struct{}
+
+// FakeContext returns a context whose requests the fake answers: every
+// request sent with WithContext(ctx), or a context derived from it. It
+// is how tests that run in parallel fake without seeing each other's
+// requests - the code under test sends with the context the test gives
+// it, a request's ctx.Context() included:
+//
+//	fake := client.NewFake().Respond("*", 200, `{"rate":1.1}`)
+//	ctx := client.FakeContext(context.Background(), fake)
+//	rate, err := rates.Fetch(ctx) // client.New().WithContext(ctx).Get(...)
+func FakeContext(ctx context.Context, fake *Fake) context.Context {
+	return context.WithValue(ctx, fakeContextKey{}, fake)
+}
+
+// fakeFor returns the fake that answers a request sent under ctx without
+// one of its own: the context's, else the process-wide one (FakeAll).
+func fakeFor(ctx context.Context) *Fake {
+	if ctx != nil {
+		if fake, ok := ctx.Value(fakeContextKey{}).(*Fake); ok && fake != nil {
+			return fake
+		}
+	}
+	return global.Load()
 }

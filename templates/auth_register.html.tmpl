@@ -1,5 +1,5 @@
 <!-- Create an account -->
-<form method="POST" action="/register">
+<form method="POST" action="{{"{{"}}route "register"{{"}}"}}">
   {{"{{"}}csrf_field .csrf_token{{"}}"}}
 
   <label for="name">Name</label>
@@ -18,5 +18,5 @@
   <input id="password_confirmation" name="password_confirmation" type="password" required>
 
   <button type="submit">Create account</button>
-  <a href="/login">Already registered?</a>
+  <a href="{{"{{"}}route "login"{{"}}"}}">Already registered?</a>
 </form>

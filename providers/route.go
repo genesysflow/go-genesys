@@ -2,12 +2,15 @@ package providers
 
 import (
 	"fmt"
+	"path/filepath"
 	"reflect"
 
 	"github.com/genesysflow/go-genesys/container"
 	"github.com/genesysflow/go-genesys/contracts"
 	facaderoute "github.com/genesysflow/go-genesys/facades/route"
 	"github.com/genesysflow/go-genesys/http"
+	"github.com/genesysflow/go-genesys/http/middleware"
+	"github.com/genesysflow/go-genesys/internal/registration"
 )
 
 // RouteServiceProvider registers HTTP routing services.
@@ -75,7 +78,9 @@ func (p *RouteServiceProvider) Register(app contracts.Application) error {
 //
 // A route file that panics while registering - a check that found the
 // routes wired wrong, say - fails the boot with its message, rather than
-// taking the process down with a stack trace.
+// taking the process down with a stack trace. So does a name the route
+// files gave that the application does not have: a guard no provider
+// registered, for one.
 func (p *RouteServiceProvider) Boot(app contracts.Application) (err error) {
 	if p.Routes == nil || p.kernel == nil {
 		return nil
@@ -90,7 +95,13 @@ func (p *RouteServiceProvider) Boot(app contracts.Application) (err error) {
 			err = fmt.Errorf("routes: %v", recovered)
 		}
 	}()
-	p.Routes(p.kernel.Router())
+	// What the route files name that only the booted application can
+	// confirm - a guard, say - is checked now, once, rather than on
+	// every request that reaches it.
+	checks := registration.Collect(func() { p.Routes(p.kernel.Router()) })
+	if err := registration.Run(app, checks); err != nil {
+		return fmt.Errorf("routes: %w", err)
+	}
 	return nil
 }
 
@@ -105,4 +116,120 @@ func (p *RouteServiceProvider) Provides() []string {
 // Kernel returns the HTTP kernel.
 func (p *RouteServiceProvider) Kernel() *http.Kernel {
 	return p.kernel
+}
+
+// kernelBuild is the outcome of HTTPKernel for one application, kept so a
+// second call reports the first one's failure rather than handing back
+// the half-registered kernel it left behind.
+type kernelBuild struct {
+	kernel *http.Kernel
+	err    error
+}
+
+// HTTPKernel returns the application's HTTP kernel, built the one way
+// `serve`, `route:list` and testutil/apptest all build it: from the route
+// callback, global middleware and *http.KernelConfig the application bound
+// (genesys.Configure binds all three), through a RouteServiceProvider, so
+// the kernel, the "router" and the route facade are bound in the container
+// before the route files run, and a route file can resolve *http.Kernel.
+//
+// The application is booted if it was not already. A route file that
+// panics - a misspelt route name in a template, a middleware alias that
+// does not exist, a policy that does not fit - is returned as the error,
+// with no kernel: a server must not start with half its routes missing.
+//
+// Calling it again returns the same kernel, or the same error.
+//
+// Call it before the application boots or after Boot returns - from a
+// command, say - never from a provider's Boot or a Booted callback: it
+// registers a provider and boots the application itself.
+//
+// An application that binds no routes gets a welcome page at / and a
+// health check at /health; one that binds no middleware gets a request ID,
+// panic recovery, the request log, CORS and maintenance mode.
+func HTTPKernel(app contracts.Application) (*http.Kernel, error) {
+	if built, err := container.Resolve[*kernelBuild](app); err == nil && built != nil {
+		return built.kernel, built.err
+	}
+
+	kernel, err := buildHTTPKernel(app)
+	if err != nil {
+		kernel = nil
+	}
+	app.InstanceType(&kernelBuild{kernel: kernel, err: err})
+	return kernel, err
+}
+
+func buildHTTPKernel(app contracts.Application) (*http.Kernel, error) {
+	routes, err := container.Resolve[func(*http.Router)](app)
+	if err != nil || routes == nil {
+		routes = defaultRoutes
+	}
+
+	middleware, err := container.Resolve[[]http.MiddlewareFunc](app)
+	if err != nil || middleware == nil {
+		middleware = defaultMiddleware(app)
+	}
+
+	// Optional: without one the kernel uses http.DefaultKernelConfig().
+	var kernelConfig *http.KernelConfig
+	if cfg, err := container.Resolve[*http.KernelConfig](app); err == nil {
+		kernelConfig = cfg
+	}
+
+	provider := &RouteServiceProvider{
+		Routes:       routes,
+		Middleware:   middleware,
+		KernelConfig: kernelConfig,
+	}
+	// Registering an already-booted application boots the provider on the
+	// spot, so its routes' failure is Register's error; otherwise it is
+	// Boot's.
+	if err := app.Register(provider); err != nil {
+		return nil, err
+	}
+	if err := app.Boot(); err != nil {
+		return nil, err
+	}
+
+	if kernel := provider.Kernel(); kernel != nil {
+		return kernel, nil
+	}
+	// Register dedupes by type: the application registered a
+	// RouteServiceProvider of its own, which built the kernel.
+	kernel, err := container.Resolve[*http.Kernel](app)
+	if err != nil || kernel == nil {
+		return nil, fmt.Errorf("no HTTP kernel available - register a RouteServiceProvider: %w", err)
+	}
+	return kernel, nil
+}
+
+// defaultRoutes are what an application that binds no routes serves.
+func defaultRoutes(r *http.Router) {
+	r.GET("/", func(ctx *http.Context) error {
+		return ctx.JSONResponse(map[string]any{
+			"message": "Welcome to Go-Genesys!",
+			"version": "1.0.0",
+		})
+	})
+
+	r.GET("/health", func(ctx *http.Context) error {
+		return ctx.JSONResponse(map[string]any{
+			"status": "ok",
+		})
+	})
+}
+
+// defaultMiddleware is the global stack of an application that binds none.
+func defaultMiddleware(app contracts.Application) []http.MiddlewareFunc {
+	logger := app.GetLogger()
+	return []http.MiddlewareFunc{
+		middleware.RequestID(),
+		middleware.Recover(logger),
+		middleware.Logger(logger),
+		middleware.CORS(),
+		middleware.Maintenance(middleware.MaintenanceConfig{
+			Path: filepath.Join(app.BasePath(), middleware.DefaultDownFilePath),
+		}),
+	}
 }

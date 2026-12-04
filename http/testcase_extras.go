@@ -2,6 +2,7 @@ package http
 
 import (
 	nethttp "net/http"
+	"net/url"
 	"strings"
 )
 
@@ -9,12 +10,28 @@ import (
 // Laravel's actingAs: a guarded route can be exercised without driving
 // the real login flow.
 //
-// The user is injected by router middleware, which the test case
-// registers once. Because router middleware is read at request time, it
-// applies to routes registered before the test case was created too.
+// It authenticates through the guards, not around them: the session
+// guard, the token guards and the personal access token guard all report
+// the user, so auth middleware lets the request in, and ctx.User() is the
+// user in a handler. A personal access token guard sees a token with every
+// ability; ActingAsToken narrows them.
+//
+// Only this test case's requests are authenticated: another test case on
+// the same kernel is unaffected, and no request from outside a test can
+// claim the user.
 func (tc *TestCase) ActingAs(user any) *TestCase {
 	tc.installUserInjector()
 	tc.user = user
+	tc.abilities = nil
+	return tc
+}
+
+// ActingAsToken is ActingAs with a personal access token carrying exactly
+// the given abilities, Sanctum::actingAs($user, $abilities): a route behind
+// auth.RequireAbility answers 403 unless they cover it.
+func (tc *TestCase) ActingAsToken(user any, abilities ...string) *TestCase {
+	tc.ActingAs(user)
+	tc.abilities = append([]string{}, abilities...)
 	return tc
 }
 
@@ -22,23 +39,87 @@ func (tc *TestCase) ActingAs(user any) *TestCase {
 // both sides of an authorization boundary.
 func (tc *TestCase) ActingAsGuest() *TestCase {
 	tc.user = nil
+	tc.abilities = nil
 	return tc
 }
 
-// installUserInjector registers the middleware that sets the acting
-// user, once per test case.
+// installUserInjector registers this test case with the kernel, once.
+//
+// The kernel marks the requests carrying its nonce before anything else
+// runs, and the guards read that mark. The kernel's first router
+// middleware - installed once per kernel - also puts the user on the
+// context, for a handler that reads ctx.User() with no auth middleware in
+// front of it.
 func (tc *TestCase) installUserInjector() {
 	if tc.injected {
 		return
 	}
 	tc.injected = true
+	tc.actor = tc.kernel.actors.register(tc)
 
-	tc.kernel.Use(func(ctx *Context, next func() error) error {
-		if tc.user != nil {
-			ctx.SetUser(tc.user)
+	if tc.kernel.actors.injectorInstalled.Swap(true) {
+		return
+	}
+	router := tc.kernel.router
+	router.middleware = append([]MiddlewareFunc{func(ctx *Context, next func() error) error {
+		if user, _, ok := ActingUser(ctx); ok {
+			ctx.SetUser(user)
 		}
 		return next()
-	})
+	}}, router.middleware...)
+	router.middlewareChanged()
+}
+
+// WithCSRF makes the test case submit forms the way a browser does on a
+// CSRF-protected site: a form sent with a POST, PUT, PATCH or DELETE
+// carries the token the CSRF cookie holds in fieldName, unless the test
+// put one there itself, and the Referer of the page fetched last.
+//
+// The token is minted by a page, so fetch the page holding the form first,
+// as a reader would. testutil/apptest's Browser sets this up with the
+// framework's cookie and field names.
+func (tc *TestCase) WithCSRF(cookieName, fieldName string) *TestCase {
+	tc.csrfCookie, tc.csrfField = cookieName, fieldName
+	return tc
+}
+
+// WithoutCSRF stops WithCSRF's token being added, so a test can check
+// that a form without one is refused.
+func (tc *TestCase) WithoutCSRF() *TestCase {
+	tc.csrfCookie, tc.csrfField = "", ""
+	return tc
+}
+
+// testOrigin is the origin the in-process transport addresses a request
+// to, and so the origin a browser on the page would report.
+const testOrigin = "http://example.com"
+
+// prepareBrowserRequest adds what a browser's form submission carries,
+// when WithCSRF asked for it.
+func (tc *TestCase) prepareBrowserRequest(request *TestRequest) {
+	if tc.csrfField == "" {
+		return
+	}
+	switch request.method {
+	case "POST", "PUT", "PATCH", "DELETE":
+	default:
+		return
+	}
+
+	if _, set := request.headers["Referer"]; !set && tc.page != "" {
+		request.headers["Referer"] = testOrigin + tc.page
+	}
+
+	token := tc.cookies[tc.csrfCookie]
+	if token == "" || !strings.HasPrefix(request.headers["Content-Type"], "application/x-www-form-urlencoded") {
+		return
+	}
+	values, err := url.ParseQuery(string(request.body))
+	if err != nil || values.Has(tc.csrfField) {
+		return
+	}
+	values.Set(tc.csrfField, token)
+	request.body = []byte(values.Encode())
 }
 
 // rememberCookies stores the cookies a response set, so the next request

@@ -18,7 +18,7 @@ func TestWhereExistsCompilation(t *testing.T) {
 		ToSQL()
 
 	assert.Equal(t,
-		`SELECT * FROM "users" WHERE "active" = ? AND EXISTS (SELECT * FROM "posts" WHERE "posts"."user_id" = "users"."id" AND "published" = ?)`,
+		"SELECT * FROM `users` WHERE `active` = ? AND EXISTS (SELECT * FROM `posts` WHERE `posts`.`user_id` = `users`.`id` AND `published` = ?)",
 		sqlStr)
 	assert.Equal(t, []any{true, true}, bindings)
 }
@@ -65,7 +65,7 @@ func TestWhereInSub(t *testing.T) {
 		WhereInSub("id", sub).
 		ToSQL()
 	assert.Equal(t,
-		`SELECT * FROM "users" WHERE "id" IN (SELECT "user_id" FROM "posts" WHERE "published" = ?)`,
+		"SELECT * FROM `users` WHERE `id` IN (SELECT `user_id` FROM `posts` WHERE `published` = ?)",
 		sqlStr)
 	assert.Equal(t, []any{true}, bindings)
 }

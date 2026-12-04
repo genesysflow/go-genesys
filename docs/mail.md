@@ -24,6 +24,11 @@ The `log` driver (default) writes rendered messages to the application log —
 nothing leaves the machine. The `array` driver captures messages in memory
 for assertions in tests.
 
+A `driver:` that is none of these stops the boot, rather than becoming
+the log driver; so does an smtp `encryption:` other than `tls`,
+`starttls` and `none` (empty means `starttls`), which would otherwise
+connect in plain text.
+
 ## Sending
 
 ```go

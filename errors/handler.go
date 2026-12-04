@@ -160,19 +160,26 @@ func (h *Handler) Render(ctx contracts.Context, err error) error {
 		return h.renderHTML(ctx, code, message, err)
 	}
 
-	// Build response
+	// Build response. "message" repeats "error" under the key the
+	// validation shape uses, so a client can read one key from every
+	// error the API returns.
 	response := map[string]any{
 		"success": false,
 		"error":   message,
+		"message": message,
 		"status":  code,
 	}
 
-	// Include the underlying error and its stack in debug mode only: both
-	// routinely disclose internals (SQL text, filesystem layout, dependency
-	// versions) that must not reach a client in production.
+	// Include the underlying error in debug mode only: it routinely
+	// discloses internals (SQL text, filesystem layout, dependency
+	// versions) that must not reach a client in production. The stack is
+	// for a server error alone - a 404 or a 403 is the client's mistake,
+	// and the stack of the code that refused it says nothing about it.
 	if h.debug {
 		response["exception"] = err.Error()
-		response["stack"] = stackFor(err)
+		if code >= http.StatusInternalServerError {
+			response["stack"] = stackFor(err)
+		}
 	}
 
 	return ctx.Status(code).JSONResponse(response)
@@ -183,10 +190,15 @@ func (h *Handler) Render(ctx contracts.Context, err error) error {
 func (h *Handler) renderHTML(ctx contracts.Context, code int, message string, err error) error {
 	var debugSection string
 	if h.debug {
+		// As with JSON: the stack only for a server error.
+		var stack string
+		if code >= http.StatusInternalServerError {
+			stack = fmt.Sprintf(`<pre>%s</pre>`, template.HTMLEscapeString(stackFor(err)))
+		}
 		debugSection = fmt.Sprintf(
-			`<section class="debug"><h2>%s</h2><pre>%s</pre></section>`,
+			`<section class="debug"><h2>%s</h2>%s</section>`,
 			template.HTMLEscapeString(err.Error()),
-			template.HTMLEscapeString(stackFor(err)),
+			stack,
 		)
 	}
 

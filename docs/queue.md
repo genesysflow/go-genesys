@@ -49,14 +49,26 @@ queuefacade.DispatchLater(10*time.Minute, &SendEmailJob{Email: "user@example.com
 
 Dispatch with the request's context to keep the trace: with tracing
 on, the job's span is a child of the request that dispatched it, even
-when a worker runs it later. A job that implements
-`HandleContext(ctx context.Context) error` gets that context (the
-dispatch context on the sync driver, the worker's otherwise) in place of
-`Handle`:
+when a worker runs it later:
 
 ```go
 queue.Dispatch(ctx.Context(), q, &SendEmailJob{Email: user.Email})
 queue.DispatchLater(ctx.Context(), q, time.Hour, &SendReminder{UserID: user.ID})
+```
+
+A job that also implements `HandleContext(ctx context.Context) error`
+(`queue.ContextJob`) is run through it instead of `Handle`, and gets
+that context - the dispatch context on the sync driver, the worker's
+otherwise, with the job's `Timeout` as its deadline. Every job still
+needs `Handle() error` to be a `queue.Job`, so a context-aware job
+defines both, `Handle` delegating:
+
+```go
+func (j *SendEmailJob) HandleContext(ctx context.Context) error {
+    return mailer.SendContext(ctx, j.Email, j.Message)
+}
+
+func (j *SendEmailJob) Handle() error { return j.HandleContext(context.Background()) }
 ```
 
 ### Models in jobs
@@ -79,7 +91,10 @@ job's `Timeout`, a budget of its own before the one `Handle` gets.
 Dispatching an unsaved model is an error, and a tag on a field that is
 not a named pointer to a model - an embedded one included, whose columns
 would be flattened into the payload - panics when the job is
-registered.
+registered. So does a `queue:` tag with any other value: `queue:"modle"`
+would otherwise put the whole model in the payload, and the worker would
+run on the copy taken at dispatch. A job `WithJobs` cannot register
+stops the boot; one registered nowhere fails its dispatch.
 
 A chain whose first link, or a batch member, is given a context with
 `queue.WithContext(ctx, job)` runs under it, and its trace continues
@@ -99,6 +114,26 @@ connections:
     failed_table: failed_jobs
     queue: default
 ```
+
+With no `config/queue.yaml` at all, the default connection is `sync`,
+as in Laravel: jobs run inline, in the process that dispatched them. A
+`queue.yaml` that is there but wrong stops the application at boot
+rather than quietly running every job inline or panicking on the first
+dispatch:
+
+- no `default:` key, or an empty one (a misspelt `defualt:`, or
+  `${QUEUE_CONNECTION}` with the variable unset);
+- a `default:` naming a connection that is not configured - `sync` and
+  `memory` need no entry of their own;
+- a connection whose `driver:` is missing or is not one of `sync`,
+  `memory`, `database`, `redis`.
+
+The check reads names only: a database or redis connection is still
+opened when it is first used.
+
+The `queue.Dispatch*` facade functions return an error - a default
+connection that cannot be resolved included - rather than panic;
+`queue.Connection(name)`, which has no error to return, panics.
 
 The database driver needs its tables — create them in a migration:
 
@@ -120,6 +155,20 @@ go run . queue:work --stop-when-empty     # drain then exit
 Workers reserve jobs with a conditional update, so multiple workers can run
 concurrently without double-processing. Panicking jobs are caught, retried
 up to their tries, then moved to the failed table.
+
+`queue:work` prints a line per job it settles, as Laravel's does:
+
+```
+2026-08-17 03:00:00 example.com/app/jobs.PublishPost DONE 12ms
+2026-08-17 03:00:01 example.com/app/jobs.SendDigest RETRY attempt 1 of 3, again in 5s: smtp timeout
+2026-08-17 03:00:07 example.com/app/jobs.SendDigest FAIL attempt 3 of 3: smtp timeout
+2026-08-17 03:00:09 example.com/app/jobs.RebuildIndex DEFERRED another run holds its overlap lock, again in 5s (no attempt used)
+```
+
+`--quiet` (`-q`) prints no job lines; failures are still reported, on
+stderr. A worker of your own gets the same information from
+`worker.OnJob`, called with a `queue.JobResult` for each job, and
+`worker.OnError` receives a job's own failure as a `*queue.JobError`.
 
 ## Failed jobs
 
@@ -213,6 +262,11 @@ window (`UniqueID()` or a payload hash):
 worker.Use(queue.WithoutOverlapping(store, time.Minute))
 pushed, _ := queue.DispatchUnique(q, store, &RebuildIndex{}, time.Minute)
 ```
+
+A job `WithoutOverlapping` turns away because a sibling holds the lock
+is put back on the queue after its backoff, and that does not use up
+one of its tries: a job with `Tries() int { return 1 }` still gets its
+one attempt once the lock is free. `queue:work` prints it as `DEFERRED`.
 
 ## Cross-Process Batches
 

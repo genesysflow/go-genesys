@@ -132,7 +132,10 @@ func (r *Request) Accept(contentType string) *Request {
 }
 
 // Retry retries failed requests (network errors and 5xx responses) up to
-// times with the given delay between attempts. Like Laravel's
+// times with the given delay between attempts. When the last attempt
+// still answers 5xx, that response is returned with a nil error - check
+// resp.Failed() - as Laravel's retry returns the last response; only a
+// network error on every attempt is an error. Like Laravel's
 // Http::retry it applies to every verb: a POST/PATCH whose first
 // attempt reached the server but failed mid-response will be re-sent,
 // so give non-idempotent endpoints an idempotency key before retrying
@@ -192,6 +195,17 @@ func (r *Request) send(method, target string, body any) (*Response, error) {
 		ctx = context.Background()
 	}
 
+	// A request without a fake of its own (WithFake) is answered by its
+	// context's, or the test's (FakeAll), when there is one.
+	httpClient := r.client
+	if httpClient.Transport == nil {
+		if fake := fakeFor(ctx); fake != nil {
+			faked := *httpClient
+			faked.Transport = fake
+			httpClient = &faked
+		}
+	}
+
 	attempts := r.retries + 1
 	var lastErr error
 	for attempt := 0; attempt < attempts; attempt++ {
@@ -230,7 +244,7 @@ func (r *Request) send(method, target string, body any) (*Response, error) {
 		}
 		telemetry.Inject(attemptCtx, propagation.HeaderCarrier(req.Header))
 
-		resp, err := r.client.Do(req)
+		resp, err := httpClient.Do(req)
 		if err != nil {
 			telemetry.End(span, err)
 			lastErr = err

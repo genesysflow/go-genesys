@@ -1,0 +1,19 @@
+# Mail Configuration
+
+# log is the safe default: nothing leaves the machine, every message is
+# written to the log. Use smtp, ses or resend in production.
+driver: ${MAIL_DRIVER:-log}
+
+host: ${MAIL_HOST:-127.0.0.1}
+port: ${MAIL_PORT:-1025}
+username: ${MAIL_USERNAME:-}
+password: ${MAIL_PASSWORD:-}
+encryption: ${MAIL_ENCRYPTION:-none}
+
+from_address: ${MAIL_FROM_ADDRESS:-hello@example.com}
+from_name: ${MAIL_FROM_NAME:-{{.Name}}}
+
+# driver: resend
+resend_key: ${RESEND_API_KEY:-}
+# driver: ses - credentials come from the standard AWS configuration
+ses_region: ${AWS_REGION:-}

@@ -32,6 +32,10 @@ func (p *CacheServiceProvider) Register(app contracts.Application) error {
 }
 
 // Boot applies cache configuration from config/cache.yaml.
+//
+// No config/cache.yaml means the memory store. A store with an unknown
+// driver, or a default store that is not configured, stops the boot,
+// naming the bad value and the valid ones.
 func (p *CacheServiceProvider) Boot(app contracts.Application) error {
 	cfg := p.Config
 	if cfg == nil {
@@ -70,7 +74,12 @@ func (p *CacheServiceProvider) Boot(app contracts.Application) error {
 
 	p.manager.Configure(*cfg)
 
-	return nil
+	// A store with a driver that does not exist - driver: memroy - or a
+	// default naming no store would otherwise fail on first use, or not
+	// at all where nothing resolves it. Checked once every provider has
+	// booted, so a store an application provider registers counts.
+	manager := p.manager
+	return afterBoot(app, func(contracts.Application) error { return manager.CheckConfig() })
 }
 
 // Provides returns the services this provider registers.

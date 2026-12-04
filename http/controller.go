@@ -44,6 +44,7 @@ func (c *Controller) Error(ctx *Context, code int, message string, errors ...any
 	response := map[string]any{
 		"success": false,
 		"error":   message,
+		"message": message,
 	}
 	if len(errors) > 0 {
 		response["errors"] = errors[0]

@@ -37,6 +37,25 @@ rendered depends on the client. API clients get Laravel's 422 shape:
 }
 ```
 
+A JSON body whose value for a field is of the wrong kind - `"garbage"`
+for a `*time.Time`, `"ten"` for an `int` - fails the same way, filed
+under the field's json name, every such field at once:
+
+```json
+{
+  "message": "The given data was invalid.",
+  "errors": {
+    "expires_at": ["Expires At must be a date in RFC 3339 format, as 2006-01-02T15:04:05Z"],
+    "limit": ["Limit must be an integer"]
+  }
+}
+```
+
+The request's `Authorize` is asked first, so a caller it refuses gets
+the 403 and learns no field names, and no rule runs on a payload that
+did not bind. A body that is not JSON, or not a JSON object, is still
+`400 "The request payload could not be parsed."`.
+
 A browser posting a form is redirected back to it instead, with the
 messages and its input flashed to the session - so the form repopulates
 and shows its errors, exactly as Laravel does:
@@ -110,9 +129,27 @@ descriptor ([Database](database.md#table-descriptors)) - and a column.
 
 Rules: `Required`, `Optional`, `Min`, `Max`, `Between`, `Size`,
 `GreaterThan`, `AtLeast`, `LessThan`, `AtMost`, `Email`, `URL`, `UUID`,
-`Alpha`, `AlphaNum`, `Numeric`, `Boolean`, `In`, `Prohibited`, `Unique`,
-`Exists`, and `Custom(name, param)` for a rule registered with
-`RegisterValidation`. Password confirmation compares a field with its
+`Alpha`, `AlphaNum`, `Numeric`, `Boolean`, `In`, `Date`, `After`,
+`Before`, `Prohibited`, `Unique`, `Exists`, and `Custom(name, param)`
+for a rule registered with `RegisterValidation`.
+
+Dates have rules of their own, in place of
+`rule.Custom("datetime", "2006-01-02")` - go-playground's `datetime`
+panics on a `time.Time` field:
+
+```go
+validation.Field(&r.DueOn, rule.Required(), rule.Date(time.DateOnly)),      // a string in that layout
+validation.Field(&r.ExpiresAt, rule.Optional(), rule.After(clock.Now())),  // strictly after
+validation.Field(&r.StartsAt, rule.Before(r.EndsAt)),                      // strictly before
+```
+
+`Date(layout)` takes Go's reference layout - `time.DateOnly`,
+`time.RFC3339`, `"02/01/2006"`. A string field must parse with it; a
+`time.Time` field already holds a date and passes. `After` and `Before`
+take a `time.Time` field, or a string in RFC 3339, `2006-01-02T15:04:05`,
+`2006-01-02 15:04:05` or `2006-01-02`. As tags they are
+`date_format=2006-01-02`, `after=2026-01-01T00:00:00Z` and
+`before=...`. Password confirmation compares a field with its
 sibling, which only the struct tag can see: keep `validate:"confirmed"`
 for it.
 
@@ -259,6 +296,8 @@ in `AfterValidation`.
 | Rule | Meaning |
 | --- | --- |
 | `confirmed` | must equal the `<Field>Confirmation` sibling |
+| `date_format=2006-01-02` | a string date in that Go layout (a `time.Time` passes) |
+| `after=2026-01-01T00:00:00Z` / `before=...` | a date strictly after/before that time |
 | `prohibited` | must be absent or empty |
 | `required_if=Kind company` | required when another field has a value |
 | `required_unless=Kind individual` | required unless another field has a value |

@@ -1,13 +1,24 @@
 package requests
 
+import (
+	"github.com/genesysflow/go-genesys/validation"
+	"github.com/genesysflow/go-genesys/validation/rule"
+)
+
 // {{.Name}} is a validated form request. Use it in a handler:
 //
 //	req, err := http.ValidateRequest[requests.{{.Name}}](ctx)
 //	if err != nil {
-//	    return err // rendered as 422 with per-field errors
+//	    return err // a 422 with the messages per field, or back to the form
 //	}
 type {{.Name}} struct {
-	// Add fields with validation tags, e.g.:
-	// Name  string `json:"name" validate:"required,min=3"`
-	// Email string `json:"email" validate:"required,email"`
+	Name string `json:"name" form:"name"`
+}
+
+// Rules names each field by pointer and each rule by function, so a
+// renamed field or a misspelt rule does not compile.
+func (r *{{.Name}}) Rules() validation.Rules {
+	return validation.Rules{
+		validation.Field(&r.Name, rule.Required(), rule.Max(255)),
+	}
 }

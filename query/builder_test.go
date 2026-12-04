@@ -13,7 +13,7 @@ import (
 func TestCompileSelectBasic(t *testing.T) {
 	b := query.New("sqlite", nil).Table("users")
 	sqlStr, bindings := b.ToSQL()
-	assert.Equal(t, `SELECT * FROM "users"`, sqlStr)
+	assert.Equal(t, "SELECT * FROM `users`", sqlStr)
 	assert.Empty(t, bindings)
 }
 
@@ -29,7 +29,7 @@ func TestCompileSelectWheres(t *testing.T) {
 
 	sqlStr, bindings := b.ToSQL()
 	assert.Equal(t,
-		`SELECT "id", "name" FROM "users" WHERE "age" > ? OR "admin" = ? AND "role" IN (?, ?) AND "deleted_at" IS NULL ORDER BY "created_at" DESC LIMIT 10 OFFSET 5`,
+		"SELECT `id`, `name` FROM `users` WHERE `age` > ? OR `admin` = ? AND `role` IN (?, ?) AND `deleted_at` IS NULL ORDER BY `created_at` DESC LIMIT 10 OFFSET 5",
 		sqlStr)
 	assert.Equal(t, []any{18, true, "a", "b"}, bindings)
 }
@@ -56,7 +56,7 @@ func TestCompileNestedWhere(t *testing.T) {
 
 	sqlStr, bindings := b.ToSQL()
 	assert.Equal(t,
-		`SELECT * FROM "users" WHERE "active" = ? AND ("age" < ? OR "age" > ?)`,
+		"SELECT * FROM `users` WHERE `active` = ? AND (`age` < ? OR `age` > ?)",
 		sqlStr)
 	assert.Equal(t, []any{true, 13, 65}, bindings)
 }
@@ -77,7 +77,7 @@ func TestCompileJoinsGroupsHaving(t *testing.T) {
 
 func TestEmptyWhereIn(t *testing.T) {
 	sqlStr, bindings := query.New("sqlite", nil).Table("users").WhereIn("id").ToSQL()
-	assert.Equal(t, `SELECT * FROM "users" WHERE 1 = 0`, sqlStr)
+	assert.Equal(t, "SELECT * FROM `users` WHERE 1 = 0", sqlStr)
 	assert.Empty(t, bindings)
 }
 

@@ -54,7 +54,7 @@ func buildServices(app contracts.Application) (services, error) {
 		return services{}, err
 	}
 
-	guard, err := manager.Guard("web")
+	guard, err := manager.Guard(genesysauth.GuardWeb)
 	if err != nil {
 		return services{}, err
 	}
@@ -117,10 +117,10 @@ func authController(s services) *appauth.Controller {
 		Guard: s.guard,
 		Users: genesysauth.NewORMUserProvider[models.User](),
 		Home:  "/posts",
-		Create: func(email, hashedPassword string) (genesysauth.Authenticatable, error) {
+		Create: func(req *appauth.RegisterRequest, hashedPassword string) (genesysauth.Authenticatable, error) {
 			user := &models.User{
-				Name:      email,
-				Email:     email,
+				Name:      req.Name,
+				Email:     req.Email,
 				Password:  hashedPassword,
 				Birthdate: "1970-01-01",
 				Role:      "author",

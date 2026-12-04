@@ -6,8 +6,10 @@ import (
 	"go/build"
 	"go/parser"
 	"go/token"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -21,19 +23,26 @@ import (
 type generatorSpec struct {
 	use      string
 	short    string
+	long     string
 	template string
 	dir      string
 	suffix   string // appended to the type name when missing (e.g. "Seeder")
 }
 
-func makeGeneratorCommand(app contracts.Application, spec generatorSpec) *cobra.Command {
+func makeGeneratorCommand(root projectRoot, spec generatorSpec) *cobra.Command {
 	return &cobra.Command{
-		Use:   spec.use,
-		Short: spec.short,
-		Args:  cobra.ExactArgs(1),
+		Use:          spec.use,
+		Short:        spec.short,
+		Long:         spec.long,
+		Args:         cobra.ExactArgs(1),
+		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			base, err := root()
+			if err != nil {
+				return err
+			}
 			name := generatorName(args[0], spec.suffix)
-			return writeStub(app, spec.dir, name, spec.template, map[string]string{
+			return writeStub(cmd.OutOrStdout(), base, spec.dir, name, spec.template, map[string]any{
 				"Name":      name,
 				"LowerName": support.ToSnakeCase(name),
 			})
@@ -52,25 +61,20 @@ func generatorName(arg, suffix string) string {
 
 // writeStub renders a template into dir/<snake_name>.go, refusing to
 // overwrite a file that is already there.
-func writeStub(app contracts.Application, dir, name, template string, data map[string]string) error {
-	target := filepath.Join(app.BasePath(), filepath.FromSlash(dir))
-	if err := os.MkdirAll(target, 0o755); err != nil {
-		return fmt.Errorf("failed to create directory: %w", err)
+func writeStub(out io.Writer, base, dir, name, template string, data map[string]any) error {
+	if !identifier.MatchString(name) {
+		return fmt.Errorf("%q is not a usable name", name)
 	}
-
-	path := filepath.Join(target, support.ToSnakeCase(name)+".go")
-	if _, err := os.Stat(path); err == nil {
-		return fmt.Errorf("file already exists: %s", path)
-	}
+	path := filepath.Join(base, filepath.FromSlash(dir), support.ToSnakeCase(name)+".go")
 
 	content, err := render(template, data)
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(path, content, 0o644); err != nil {
+	if err := writeGenerated(path, content); err != nil {
 		return err
 	}
-	fmt.Printf("✓ Created: %s\n", path)
+	fmt.Fprintf(out, "✓ Created: %s\n", relativeToBase(base, path))
 	return nil
 }
 
@@ -153,17 +157,26 @@ func resolveEvent(basePath, name string) (string, error) {
 	return "", fmt.Errorf("app/events has no event %s (it has: %s); create it with make:event %s", name, known, pascal)
 }
 
-// MakeJobCommand creates the make:job command.
+// MakeJobCommand creates the make:job command. The type takes the name
+// as given, as Laravel's does: make:job SendInvoice writes SendInvoice.
 func MakeJobCommand(app contracts.Application) *cobra.Command {
-	return makeGeneratorCommand(app, generatorSpec{
+	return makeJobCommand(appRoot(app))
+}
+
+func makeJobCommand(root projectRoot) *cobra.Command {
+	return makeGeneratorCommand(root, generatorSpec{
 		use: "make:job <name>", short: "Create a new queueable job",
-		template: "job.go.tmpl", dir: "app/jobs", suffix: "Job",
+		template: "job.go.tmpl", dir: "app/jobs",
 	})
 }
 
 // MakeEventCommand creates the make:event command.
 func MakeEventCommand(app contracts.Application) *cobra.Command {
-	return makeGeneratorCommand(app, generatorSpec{
+	return makeEventCommand(appRoot(app))
+}
+
+func makeEventCommand(root projectRoot) *cobra.Command {
+	return makeGeneratorCommand(root, generatorSpec{
 		use: "make:event <name>", short: "Create a new event",
 		template: "event.go.tmpl", dir: "app/events",
 	})
@@ -176,32 +189,41 @@ func MakeEventCommand(app contracts.Application) *cobra.Command {
 // event type that does not exist would leave the application unable to
 // build until someone edited it.
 func MakeListenerCommand(app contracts.Application) *cobra.Command {
+	return makeListenerCommand(appRoot(app))
+}
+
+func makeListenerCommand(root projectRoot) *cobra.Command {
 	var event string
 	cmd := &cobra.Command{
 		Use:   "make:listener <name>",
 		Short: "Create a new event listener",
 		Example: `  make:listener SendShipmentNotification
   make:listener SendShipmentNotification --event OrderShipped`,
-		Args: cobra.ExactArgs(1),
+		Args:         cobra.ExactArgs(1),
+		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			base, err := root()
+			if err != nil {
+				return err
+			}
 			name := generatorName(args[0], "")
-			data := map[string]string{
+			data := map[string]any{
 				"Name":      name,
 				"LowerName": support.ToSnakeCase(name),
 			}
 			if event != "" {
-				module, err := appModule(app.BasePath())
+				module, err := appModule(base)
 				if err != nil {
 					return fmt.Errorf("make:listener --event imports app/events, so it needs the application's module path: %w", err)
 				}
-				resolved, err := resolveEvent(app.BasePath(), event)
+				resolved, err := resolveEvent(base, event)
 				if err != nil {
 					return err
 				}
 				data["Event"] = resolved
 				data["EventsImport"] = module + "/app/events"
 			}
-			return writeStub(app, "app/listeners", name, "listener.go.tmpl", data)
+			return writeStub(cmd.OutOrStdout(), base, "app/listeners", name, "listener.go.tmpl", data)
 		},
 	}
 	cmd.Flags().StringVarP(&event, "event", "e", "", "the event it handles, a type in app/events")
@@ -210,7 +232,11 @@ func MakeListenerCommand(app contracts.Application) *cobra.Command {
 
 // MakeSeederCommand creates the make:seeder command.
 func MakeSeederCommand(app contracts.Application) *cobra.Command {
-	return makeGeneratorCommand(app, generatorSpec{
+	return makeSeederCommand(appRoot(app))
+}
+
+func makeSeederCommand(root projectRoot) *cobra.Command {
+	return makeGeneratorCommand(root, generatorSpec{
 		use: "make:seeder <name>", short: "Create a new database seeder",
 		template: "seeder.go.tmpl", dir: "database/seeders", suffix: "Seeder",
 	})
@@ -218,16 +244,78 @@ func MakeSeederCommand(app contracts.Application) *cobra.Command {
 
 // MakeRequestCommand creates the make:request command.
 func MakeRequestCommand(app contracts.Application) *cobra.Command {
-	return makeGeneratorCommand(app, generatorSpec{
+	return makeRequestCommand(appRoot(app))
+}
+
+func makeRequestCommand(root projectRoot) *cobra.Command {
+	return makeGeneratorCommand(root, generatorSpec{
 		use: "make:request <name>", short: "Create a new form request",
 		template: "request.go.tmpl", dir: "app/requests", suffix: "Request",
 	})
 }
 
+// commandName is what a console command may be called: lower case,
+// namespaced with colons, words joined with dashes.
+var commandName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*(:[a-z0-9][a-z0-9_-]*)*$`)
+
+// consoleCommandName derives a command's name from the type name it was
+// generated under: MonitorsAdd -> monitors:add, SendDailyReport ->
+// send:daily-report. The first word is the namespace, as in Laravel's
+// queue:work and make:model.
+func consoleCommandName(name string) string {
+	words := strings.Split(support.ToSnakeCase(name), "_")
+	if len(words) == 1 {
+		return words[0]
+	}
+	return words[0] + ":" + strings.Join(words[1:], "-")
+}
+
 // MakeCommandCommand creates the make:command command.
 func MakeCommandCommand(app contracts.Application) *cobra.Command {
-	return makeGeneratorCommand(app, generatorSpec{
-		use: "make:command <name>", short: "Create a new console command",
-		template: "command.go.tmpl", dir: "app/console",
-	})
+	return makeCommandCommand(appRoot(app))
+}
+
+func makeCommandCommand(root projectRoot) *cobra.Command {
+	var command string
+	cmd := &cobra.Command{
+		Use:   "make:command <name>",
+		Short: "Create a new console command",
+		Long: `Create a console command in app/console, built on cli.Command and
+registered with WithCommands. The command's name comes from the type's -
+MonitorsAdd is monitors:add - or from the argument when it is already
+one, or from --command.`,
+		Example: `  make:command MonitorsAdd
+  make:command monitors:add
+  make:command PruneStale --command=monitors:prune`,
+		Args:         cobra.ExactArgs(1),
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			base, err := root()
+			if err != nil {
+				return err
+			}
+			arg := args[0]
+			name := command
+			if strings.Contains(arg, ":") {
+				if name == "" {
+					name = arg
+				}
+				arg = strings.NewReplacer(":", "_", "-", "_").Replace(arg)
+			}
+			typeName := strings.TrimSuffix(support.ToPascalCase(arg), "Command")
+			if name == "" {
+				name = consoleCommandName(typeName)
+			}
+			if !commandName.MatchString(name) {
+				return fmt.Errorf("make:command: %q is not a usable command name: use lower case, colons and dashes, as in monitors:add", name)
+			}
+			return writeStub(cmd.OutOrStdout(), base, "app/console", typeName, "command.go.tmpl", map[string]any{
+				"Name":      typeName,
+				"LowerName": support.ToSnakeCase(typeName),
+				"Command":   name,
+			})
+		},
+	}
+	cmd.Flags().StringVar(&command, "command", "", "the command's name, e.g. monitors:add")
+	return cmd
 }

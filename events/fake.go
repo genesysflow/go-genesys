@@ -96,25 +96,87 @@ func (d *Dispatcher) AssertNothingDispatched(t TestingT) {
 	}
 }
 
-// DispatchedOfType returns recorded events of the given concrete type.
-func DispatchedOfType[T Event](d *Dispatcher) []T {
+// DispatchedOfType returns recorded events of type T - an Event
+// dispatched directly, or any struct sent with Emit. T may be the pointer
+// or the struct: *UserRegistered and UserRegistered both find an
+// emitted &UserRegistered{}.
+func DispatchedOfType[T any](d *Dispatcher) []T {
 	var matches []T
 	for _, event := range d.Recorded() {
-		if typed, ok := event.(T); ok {
+		if typed, ok := as[T](Payload(event)); ok {
 			matches = append(matches, typed)
 		}
 	}
 	return matches
 }
 
-// AssertDispatchedEvent asserts an event of type T fired, optionally
-// matching a predicate.
-func AssertDispatchedEvent[T Event](t TestingT, d *Dispatcher, match ...func(T) bool) {
-	t.Helper()
+// as converts a recorded event to T, across a pointer either way.
+func as[T any](value any) (T, bool) {
+	if typed, ok := value.(T); ok {
+		return typed, true
+	}
+	var zero T
+	v := reflect.ValueOf(value)
+	if !v.IsValid() {
+		return zero, false
+	}
+	want := reflect.TypeFor[T]()
+	switch {
+	case v.Kind() == reflect.Pointer && !v.IsNil() && v.Elem().Type() == want:
+		return v.Elem().Interface().(T), true
+	case want.Kind() == reflect.Pointer && v.Type() == want.Elem():
+		pointer := reflect.New(v.Type())
+		pointer.Elem().Set(v)
+		return pointer.Interface().(T), true
+	}
+	return zero, false
+}
+
+// typeLabel names T in an assertion's failure.
+func typeLabel[T any]() string {
+	return reflect.TypeFor[T]().String()
+}
+
+// matching returns the recorded events of type T the predicate accepts.
+func matching[T any](d *Dispatcher, match []func(T) bool) []T {
+	var found []T
 	for _, event := range DispatchedOfType[T](d) {
 		if len(match) == 0 || match[0](event) {
-			return
+			found = append(found, event)
 		}
 	}
-	t.Errorf("expected an event of type %s to have been dispatched", reflect.TypeOf((*T)(nil)).Elem())
+	return found
+}
+
+// AssertDispatchedEvent asserts an event of type T fired, optionally
+// matching a predicate. T need not implement Event: a struct sent with
+// Emit is found by its type too.
+//
+// Prefer it to AssertDispatched(t, "name"): a misspelt type does not
+// compile, where a misspelt name only fails to match.
+func AssertDispatchedEvent[T any](t TestingT, d *Dispatcher, match ...func(T) bool) {
+	t.Helper()
+	if len(matching(d, match)) > 0 {
+		return
+	}
+	t.Errorf("expected an event of type %s to have been dispatched", typeLabel[T]())
+}
+
+// AssertNotDispatchedEvent asserts no event of type T fired - none the
+// predicate accepts, when one is given. Unlike AssertNotDispatched(t,
+// "monitor_recoverd"), which a typo makes pass, the type is checked by
+// the compiler.
+func AssertNotDispatchedEvent[T any](t TestingT, d *Dispatcher, match ...func(T) bool) {
+	t.Helper()
+	if found := matching(d, match); len(found) > 0 {
+		t.Errorf("expected no event of type %s to have been dispatched, got %d", typeLabel[T](), len(found))
+	}
+}
+
+// AssertDispatchedEventCount asserts how many events of type T fired.
+func AssertDispatchedEventCount[T any](t TestingT, d *Dispatcher, expected int) {
+	t.Helper()
+	if count := len(DispatchedOfType[T](d)); count != expected {
+		t.Errorf("expected an event of type %s to have been dispatched %d times, got %d", typeLabel[T](), expected, count)
+	}
 }

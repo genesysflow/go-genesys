@@ -179,10 +179,7 @@ func (m *Migrator) Run() ([]string, error) {
 	}
 	batch++
 
-	// Sort migrations by name
-	sort.Slice(m.migrations, func(i, j int) bool {
-		return m.migrations[i].Name() < m.migrations[j].Name()
-	})
+	sortMigrations(m.migrations)
 
 	var runNames []string
 	for _, migration := range m.migrations {
@@ -355,4 +352,41 @@ func (m *BaseMigration) Down(db *sql.DB) error {
 // GenerateMigrationName generates a migration name with timestamp.
 func GenerateMigrationName(name string) string {
 	return fmt.Sprintf("%s_%s", time.Now().Format("2006_01_02_150405"), name)
+}
+
+// migrationTimestampLen is the length of the "2006_01_02_150405" prefix
+// make:migration gives a migration's name.
+const migrationTimestampLen = len("2006_01_02_150405")
+
+// migrationSortKey is what a migration is ordered by: the timestamp its
+// name starts with, or the whole name when it has none.
+func migrationSortKey(name string) string {
+	if len(name) < migrationTimestampLen {
+		return name
+	}
+	for i, c := range name[:migrationTimestampLen] {
+		switch i {
+		case 4, 7, 10:
+			if c != '_' {
+				return name
+			}
+		default:
+			if c < '0' || c > '9' {
+				return name
+			}
+		}
+	}
+	return name[:migrationTimestampLen]
+}
+
+// sortMigrations orders migrations by their timestamp. Migrations created
+// in the same second keep the order they were registered in -
+// WithMigrations's, which make:migration appends to in creation order -
+// rather than falling back to the alphabetical order of the rest of the
+// name, which ran a child table's migration before its parent's
+// whenever their names sorted that way.
+func sortMigrations(migrations []Migration) {
+	sort.SliceStable(migrations, func(i, j int) bool {
+		return migrationSortKey(migrations[i].Name()) < migrationSortKey(migrations[j].Name())
+	})
 }

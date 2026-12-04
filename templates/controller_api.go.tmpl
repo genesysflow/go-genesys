@@ -1,0 +1,120 @@
+package {{.Package}}
+
+import (
+	"{{.Module}}/app/models"
+
+	"github.com/genesysflow/go-genesys/database"
+	"github.com/genesysflow/go-genesys/http"
+	"github.com/genesysflow/go-genesys/validation"
+)
+{{with .R}}
+// {{$.Name}}Controller serves models.{{.Model}} as JSON. Register its routes in
+// routes/api.go, where they answer under /api:
+//
+//	r.APIResourceParam("{{.Plural}}", "{{.Param}}", &controllers.{{$.Name}}Controller{})
+//
+// which declares {{.Plural}}.index (GET /{{.Plural}}), .store (POST
+// /{{.Plural}}), .show (GET /{{.Plural}}/{ {{- .Param -}} }), .update (PUT and PATCH
+// /{{.Plural}}/{ {{- .Param -}} }) and .destroy (DELETE /{{.Plural}}/{ {{- .Param -}} }).
+//
+// What a response carries is the model's json tags; shape it with a
+// resource instead (make:resource {{.Model}}Resource) to decide it here.
+type {{$.Name}}Controller struct{}
+
+var _ http.APIResourceController = (*{{$.Name}}Controller)(nil)
+
+// Index lists the {{.Label}}s, a page at a time: GET /{{.Plural}}.
+func (c *{{$.Name}}Controller) Index(ctx *http.Context) error {
+	page, err := database.Query[models.{{.Model}}]().Paginate(ctx.QueryInt("page", 1), 15)
+	if err != nil {
+		return err
+	}
+	return ctx.JSON(page)
+}
+
+// Store validates and saves a new {{.Label}}: POST /{{.Plural}}. A
+// validation failure is answered 422 with the messages per field.
+func (c *{{$.Name}}Controller) Store(ctx *http.Context) error {
+	req, err := http.ValidateRequest[Store{{$.Name}}Request](ctx)
+	if err != nil {
+		return err
+	}
+
+	{{.Var}} := &models.{{.Model}}{}
+	req.Fill({{.Var}})
+	if err := database.Create({{.Var}}); err != nil {
+		return err
+	}
+	return ctx.Created({{.Var}})
+}
+
+// Show answers one {{.Label}}: GET /{{.Plural}}/{ {{- .Param -}} }. A missing one is a 404.
+func (c *{{$.Name}}Controller) Show(ctx *http.Context) error {
+	{{.Var}}, err := http.BindModel[models.{{.Model}}](ctx, "{{.Param}}")
+	if err != nil {
+		return err
+	}
+	return ctx.JSON({{.Var}})
+}
+
+// Update saves a change: PUT /{{.Plural}}/{ {{- .Param -}} }.
+func (c *{{$.Name}}Controller) Update(ctx *http.Context) error {
+	{{.Var}}, err := http.BindModel[models.{{.Model}}](ctx, "{{.Param}}")
+	if err != nil {
+		return err
+	}
+	req, err := http.ValidateRequest[Update{{$.Name}}Request](ctx)
+	if err != nil {
+		return err
+	}
+
+	req.Fill({{.Var}})
+	if err := database.Update({{.Var}}); err != nil {
+		return err
+	}
+	return ctx.JSON({{.Var}})
+}
+
+// Destroy deletes a {{.Label}}: DELETE /{{.Plural}}/{ {{- .Param -}} }.
+func (c *{{$.Name}}Controller) Destroy(ctx *http.Context) error {
+	{{.Var}}, err := http.BindModel[models.{{.Model}}](ctx, "{{.Param}}")
+	if err != nil {
+		return err
+	}
+	if err := database.DeleteModel({{.Var}}); err != nil {
+		return err
+	}
+	return ctx.NoContent()
+}
+
+// Store{{$.Name}}Request is the create payload. Name each field by pointer
+// in Rules, so a renamed field is a compile error:
+//
+//	Title string `json:"title"`
+//
+//	validation.Field(&r.Title, rule.Required(), rule.Max(255)),
+type Store{{$.Name}}Request struct{}
+
+// Rules validates the payload.
+func (r *Store{{$.Name}}Request) Rules() validation.Rules {
+	return validation.Rules{}
+}
+
+// Fill copies the validated fields onto the {{.Label}}.
+func (r *Store{{$.Name}}Request) Fill({{.Var}} *models.{{.Model}}) {
+	// {{.Var}}.Title = r.Title
+}
+
+// Update{{$.Name}}Request is the update payload.
+type Update{{$.Name}}Request struct{}
+
+// Rules validates the payload.
+func (r *Update{{$.Name}}Request) Rules() validation.Rules {
+	return validation.Rules{}
+}
+
+// Fill copies the validated fields onto the {{.Label}}.
+func (r *Update{{$.Name}}Request) Fill({{.Var}} *models.{{.Model}}) {
+	// {{.Var}}.Title = r.Title
+}
+{{end}}

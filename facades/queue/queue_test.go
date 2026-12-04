@@ -36,11 +36,31 @@ func TestDispatchThroughFacade(t *testing.T) {
 	assert.NotNil(t, queue.GetInstance())
 }
 
+// Connection has no error to return, so it panics; the Dispatch
+// functions return error, and return it rather than panic.
 func TestFacadePanics(t *testing.T) {
-	queue.SetInstance(nil)
-	assert.Panics(t, func() { queue.Dispatch(&pingJob{}) })
-
 	queue.SetInstance(basequeue.NewManager())
 	t.Cleanup(func() { queue.SetInstance(nil) })
 	assert.Panics(t, func() { queue.Connection("missing") })
+}
+
+func TestFacadeDispatchReturnsTheErrorRatherThanPanicking(t *testing.T) {
+	queue.SetInstance(nil)
+	assert.ErrorContains(t, queue.Dispatch(&pingJob{}), "register the QueueServiceProvider")
+
+	manager := basequeue.NewManager()
+	manager.SetDefaultConnection("missing")
+	queue.SetInstance(manager)
+	t.Cleanup(func() { queue.SetInstance(nil) })
+
+	for name, dispatch := range map[string]func() error{
+		"Dispatch":        func() error { return queue.Dispatch(&pingJob{}) },
+		"DispatchLater":   func() error { return queue.DispatchLater(time.Second, &pingJob{}) },
+		"DispatchOn":      func() error { return queue.DispatchOn("high", &pingJob{}) },
+		"DispatchLaterOn": func() error { return queue.DispatchLaterOn("high", time.Second, &pingJob{}) },
+	} {
+		var err error
+		assert.NotPanics(t, func() { err = dispatch() }, name)
+		assert.ErrorContains(t, err, "queue connection [missing] not found", name)
+	}
 }

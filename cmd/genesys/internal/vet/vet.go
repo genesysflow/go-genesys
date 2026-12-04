@@ -1,7 +1,9 @@
 // Package vet finds the string-named references a Genesys application
-// makes - route names, view names, relation and column names, config
-// keys, a guard's route parameter - that do not name anything, before the
-// request that follows them does.
+// makes - route names and parameters, view, partial and component names,
+// relation and column names, config keys and sections, a guard's or a
+// binding's route parameter, schedule literals, event names and console
+// options - that do not name anything, before the request, the job or
+// the command that follows them does.
 //
 // It reports only what it can prove: a name built at run time, a model
 // known only as a type parameter or a router whose prefix it cannot see
@@ -36,6 +38,16 @@ const (
 	viewPath      = frameworkPath + "/view"
 	configPath    = frameworkPath + "/config"
 	contractsPath = frameworkPath + "/contracts"
+	queryPath     = frameworkPath + "/query"
+	eventsPath    = frameworkPath + "/events"
+	schedulePath  = frameworkPath + "/schedule"
+	cliPath       = frameworkPath + "/console/cli"
+	schemaPath    = databasePath + "/schema"
+
+	facadeConfigPath = frameworkPath + "/facades/config"
+	facadeRoutePath  = frameworkPath + "/facades/route"
+	facadeEventPath  = frameworkPath + "/facades/event"
+	facadeDBPath     = frameworkPath + "/facades/db"
 )
 
 // IgnoreDirective silences a finding on its line or the line after it.
@@ -88,9 +100,17 @@ func Run(dir string, env []string, patterns ...string) (*Report, error) {
 		return &Report{}, nil
 	}
 	root := applicationRoot(dir, moduleDir)
+	base, err := filepath.Abs(dir)
+	if err != nil {
+		base = ""
+	}
 
-	v := &vetter{root: root, models: map[types.Type]*model{}}
+	v := newVetter(root, base)
 	v.loadProject()
+	for _, pkg := range own {
+		v.index(pkg)
+	}
+	v.indexDependencies(pkgs)
 	for _, pkg := range own {
 		v.collect(pkg)
 	}
@@ -99,8 +119,14 @@ func Run(dir string, env []string, patterns ...string) (*Report, error) {
 	report := &Report{Skipped: v.skipped}
 	seen := map[string]bool{}
 	for _, f := range v.findings {
+		if v.ignored(f.Pos) {
+			continue
+		}
+		// Paths are printed relative to where vet ran, as the docs show
+		// them; the ignore lookup above needs them as loaded.
+		f.Pos.Filename = v.relPath(f.Pos.Filename)
 		key := f.String()
-		if seen[key] || v.ignored(f.Pos) {
+		if seen[key] {
 			continue
 		}
 		seen[key] = true
@@ -131,6 +157,7 @@ func applicationRoot(dir, moduleDir string) string {
 
 type vetter struct {
 	root     string
+	base     string // the directory vet ran in, which paths are printed relative to
 	findings []Finding
 	skipped  []string
 
@@ -139,17 +166,104 @@ type vetter struct {
 
 	models map[types.Type]*model
 
+	// What the index pass read from every package before the walk.
+	funcs       map[string]*funcSource // by funcKey
+	localFuncs  map[types.Object]string
+	refs        map[string]int // references to each function, by funcKey
+	ownTypes    map[string]*types.TypeName
+	ownPkgs     map[string]*packages.Package
+	eventNames  map[string]bool
+	descriptors map[string]string // pkgpath.Var.Field -> the name a descriptor field holds
+	eventsOpen  string            // why the event names are incomplete, if they are
+	fset        *token.FileSet
+	tables      map[string][]types.Type
+	modelTables map[string]string // TableName() by model, "" when not a constant
+	pivots      *pivotIndex
+	rawSQL      bool
+
 	// Route names: those declared, those used.
-	declaredRoutes []string
+	declaredRoutes []routeDecl
 	routeNamesOpen string // why the declared set is incomplete, if it is
-	routeUses      []use
+	routeUses      []routeUse
+
+	// Handlers by the routes they serve, and what they bind.
+	handlers     map[string][]handlerRoute
+	handlerRefs  map[string]int
+	binds        []bindUse
+	guardHelpers []guardHelperUse
 
 	views       *viewIndex
 	config      *configIndex
 	configSets  map[string]bool
+	configOpen  bool // a key is Set at run time, under a name vet cannot read
 	configUses  []use
+	sections    []sectionUse
 	viewUses    []use
+	components  []use
+	includes    []use
 	authorizers []authorizeUse
+	listens     []use
+	commands    []commandUse
+	schedules   []scheduleUse
+
+	// Validation rules named, and the names the module registers.
+	ruleUses        []ruleUse
+	registeredRules map[string]bool
+	rulesOpen       string // why the registered names are incomplete, if they are
+
+	// Gate abilities checked by name, and the policies and abilities
+	// registered.
+	abilityUses      []abilityUse
+	policies         []policyBinding
+	definedAbilities map[string]bool
+	abilitiesOpen    string // why the defined abilities are incomplete, if they are
+
+	// Form request types by where they are validated: the enclosing
+	// function keys of each http.ValidateRequest[T] call.
+	formSites map[string][][]string
+	formNames map[string]string
+	formsOpen bool // a ValidateRequest whose type vet cannot name
+}
+
+func newVetter(root, base string) *vetter {
+	return &vetter{
+		root:         root,
+		base:         base,
+		models:       map[types.Type]*model{},
+		ignoredLines: map[string]bool{},
+		funcs:        map[string]*funcSource{},
+		localFuncs:   map[types.Object]string{},
+		refs:         map[string]int{},
+		ownTypes:     map[string]*types.TypeName{},
+		ownPkgs:      map[string]*packages.Package{},
+		eventNames:   map[string]bool{},
+		descriptors:  map[string]string{},
+		handlers:     map[string][]handlerRoute{},
+		handlerRefs:  map[string]int{},
+		configSets:   map[string]bool{},
+
+		registeredRules:  map[string]bool{},
+		definedAbilities: map[string]bool{},
+		formSites:        map[string][][]string{},
+		formNames:        map[string]string{},
+	}
+}
+
+// relPath is a path as printed: relative to the directory vet ran in.
+func (v *vetter) relPath(path string) string {
+	if v.base == "" || !filepath.IsAbs(path) {
+		return path
+	}
+	if rel, err := filepath.Rel(v.base, path); err == nil {
+		return rel
+	}
+	return path
+}
+
+// where is a position as a message quotes it.
+func (v *vetter) where(pos token.Position) string {
+	pos.Filename = v.relPath(pos.Filename)
+	return pos.String()
 }
 
 type use struct {
@@ -169,31 +283,62 @@ func (v *vetter) ignored(pos token.Position) bool {
 	return v.ignoredLines[fmt.Sprintf("%s:%d", pos.Filename, pos.Line)]
 }
 
+func (v *vetter) ignoreLine(filename string, line int) {
+	v.ignoredLines[fmt.Sprintf("%s:%d", filename, line)] = true
+	v.ignoredLines[fmt.Sprintf("%s:%d", filename, line+1)] = true
+}
+
 // collect walks a package, recording what each check needs.
 func (v *vetter) collect(pkg *packages.Package) {
-	if v.ignoredLines == nil {
-		v.ignoredLines = map[string]bool{}
-	}
 	for _, file := range pkg.Syntax {
 		for _, group := range file.Comments {
 			for _, comment := range group.List {
 				if strings.HasPrefix(comment.Text, IgnoreDirective) {
 					pos := pkg.Fset.Position(comment.Pos())
-					v.ignoredLines[fmt.Sprintf("%s:%d", pos.Filename, pos.Line)] = true
-					v.ignoredLines[fmt.Sprintf("%s:%d", pos.Filename, pos.Line+1)] = true
+					v.ignoreLine(pos.Filename, pos.Line)
 				}
 			}
 		}
 
-		w := &walker{v: v, pkg: pkg}
+		w := &walker{v: v, pkg: pkg, handled: map[*ast.CallExpr]bool{}}
 		w.walk(file, scope{namesKnown: true, pathKnown: true})
 	}
 }
 
-// walker visits one file, carrying the lexical route-group scope.
+// walker visits one file, carrying the lexical route-group scope and the
+// nodes enclosing the one it is at.
 type walker struct {
-	v   *vetter
-	pkg *packages.Package
+	v       *vetter
+	pkg     *packages.Package
+	stack   []ast.Node
+	handled map[*ast.CallExpr]bool // query-builder calls already read as part of a chain
+}
+
+// enclosing lists the keys of the functions around the current node,
+// innermost first.
+func (w *walker) enclosing() []string {
+	var keys []string
+	for i := len(w.stack) - 1; i >= 0; i-- {
+		switch n := w.stack[i].(type) {
+		case *ast.FuncLit:
+			keys = append(keys, litKey(n))
+		case *ast.FuncDecl:
+			if fn, ok := w.pkg.TypesInfo.Defs[n.Name].(*types.Func); ok {
+				keys = append(keys, fn.FullName())
+			}
+		}
+	}
+	return keys
+}
+
+// outermost is the key of the top-level declaration the current node is
+// in: two routes declared in it sit under the same group prefixes.
+func (w *walker) outermost() string {
+	keys := w.enclosing()
+	if len(keys) == 0 {
+		return ""
+	}
+	return keys[len(keys)-1]
 }
 
 // scope is what the enclosing route groups add to a route declared
@@ -208,13 +353,35 @@ func (w *walker) pos(node ast.Node) token.Position {
 	return w.pkg.Fset.Position(node.Pos())
 }
 
-// stringValue is the constant string an expression evaluates to.
+// stringValue is the constant string an expression evaluates to, or the
+// name a generated descriptor's field holds: models.Posts.Author.
 func (w *walker) stringValue(expr ast.Expr) (string, bool) {
 	tv, ok := w.pkg.TypesInfo.Types[expr]
-	if !ok || tv.Value == nil || tv.Value.Kind() != constant.String {
+	if ok && tv.Value != nil && tv.Value.Kind() == constant.String {
+		return constant.StringVal(tv.Value), true
+	}
+	if w.v == nil {
 		return "", false
 	}
-	return constant.StringVal(tv.Value), true
+	sel, ok := ast.Unparen(expr).(*ast.SelectorExpr)
+	if !ok {
+		return "", false
+	}
+	var ident *ast.Ident
+	switch x := ast.Unparen(sel.X).(type) {
+	case *ast.Ident:
+		ident = x
+	case *ast.SelectorExpr:
+		ident = x.Sel
+	default:
+		return "", false
+	}
+	obj, ok := w.pkg.TypesInfo.Uses[ident].(*types.Var)
+	if !ok || obj.Pkg() == nil || obj.Parent() != obj.Pkg().Scope() {
+		return "", false
+	}
+	value, ok := w.v.descriptors[obj.Pkg().Path()+"."+obj.Name()+"."+sel.Sel.Name]
+	return value, ok
 }
 
 // callee identifies a call's function: its package, the receiver's type
@@ -252,32 +419,60 @@ func namedOf(t types.Type) *types.Named {
 
 func (w *walker) walk(node ast.Node, s scope) {
 	ast.Inspect(node, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
+		if n == nil {
+			w.stack = w.stack[:len(w.stack)-1]
 			return true
 		}
-		c, ok := w.callee(call)
-		if !ok {
-			return true
+		descend := w.visitNode(n, s)
+		if descend {
+			w.stack = append(w.stack, n)
 		}
-
-		// A route group: walk its routes with the group's prefixes.
-		if fnLit, inner, ok := w.group(call, c, s); ok {
-			if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-				w.walk(sel.X, s)
-			}
-			for _, arg := range call.Args {
-				if arg != fnLit {
-					w.walk(arg, s)
-				}
-			}
-			w.walk(fnLit.Body, inner)
-			return false
-		}
-
-		w.visit(call, c, s)
-		return true
+		return descend
 	})
+}
+
+// visitNode reads one node, and reports whether to walk its children.
+func (w *walker) visitNode(n ast.Node, s scope) bool {
+	if lit, ok := n.(*ast.CompositeLit); ok {
+		w.compositeLit(lit)
+		w.rulesMap(lit)
+		return true
+	}
+	if st, ok := n.(*ast.StructType); ok {
+		w.structTags(st)
+		return true
+	}
+	call, ok := n.(*ast.CallExpr)
+	if !ok {
+		return true
+	}
+	c, ok := w.callee(call)
+	if !ok {
+		return true
+	}
+
+	// A route group: walk its routes with the group's prefixes.
+	if fnLit, inner, ok := w.group(call, c, s); ok {
+		w.stack = append(w.stack, call)
+		if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+			w.walk(sel.X, s)
+		}
+		for _, arg := range call.Args {
+			if arg != fnLit {
+				w.walk(arg, s)
+			}
+		}
+		w.stack = append(w.stack, fnLit)
+		w.walk(fnLit.Body, inner)
+		w.stack = w.stack[:len(w.stack)-2]
+		return false
+	}
+
+	if w.ruleCall(call, c) || w.abilityCall(call, c) {
+		return true
+	}
+	w.visit(call, c, s)
+	return true
 }
 
 // group recognises Router.Group(prefix, fn) and registrar.Group(fn),
@@ -379,34 +574,70 @@ func (w *walker) visit(call *ast.CallExpr, c callee, s scope) {
 		name, ok := arg(0)
 		if !ok || !s.namesKnown {
 			if v.routeNamesOpen == "" {
-				v.routeNamesOpen = fmt.Sprintf("%s names a route with a value known only at run time", w.pos(call))
+				v.routeNamesOpen = fmt.Sprintf("%s names a route with a value known only at run time", v.where(w.pos(call)))
 			}
 			return
 		}
-		v.declaredRoutes = append(v.declaredRoutes, s.namePrefix+name)
+		decl := routeDecl{name: s.namePrefix + name, pos: w.pos(call.Args[0]), group: w.outermost()}
+		decl.path, decl.pathKnown = w.namedRoutePath(call, s)
+		v.declaredRoutes = append(v.declaredRoutes, decl)
 
-	case c.is(httpPath, "Router", "Resource", "APIResource"):
+	case c.is(httpPath, "Router", "Resource", "APIResource", "ResourceParam", "APIResourceParam"):
 		name, ok := arg(0)
 		if !ok || !s.namesKnown {
 			if v.routeNamesOpen == "" {
-				v.routeNamesOpen = fmt.Sprintf("%s declares a resource named at run time", w.pos(call))
+				v.routeNamesOpen = fmt.Sprintf("%s declares a resource named at run time", v.where(w.pos(call)))
 			}
 			return
 		}
-		actions := []string{"index", "store", "show", "update", "update.patch", "destroy"}
-		if c.name == "Resource" {
-			actions = append(actions, "create", "edit")
+		// Resource names the model's parameter :id; ResourceParam names
+		// it with its second argument, which a variable leaves unknown.
+		member, memberKnown := "/:id", true
+		if strings.HasSuffix(c.name, "Param") {
+			param, known := arg(1)
+			member, memberKnown = "/{"+param+"}", known
 		}
-		for _, action := range actions {
-			v.declaredRoutes = append(v.declaredRoutes, s.namePrefix+name+"."+action)
+		type resourceAction struct {
+			action, path string
+			known        bool
+		}
+		actions := []resourceAction{
+			{"index", "", true}, {"store", "", true},
+			{"show", member, memberKnown}, {"update", member, memberKnown},
+			{"update.patch", member, memberKnown}, {"destroy", member, memberKnown},
+		}
+		if c.name == "Resource" || c.name == "ResourceParam" {
+			actions = append(actions, resourceAction{"create", "/create", true}, resourceAction{"edit", member + "/edit", memberKnown})
+		}
+		for _, a := range actions {
+			v.declaredRoutes = append(v.declaredRoutes, routeDecl{
+				name:      s.namePrefix + name + "." + a.action,
+				path:      s.pathPrefix + "/" + name + a.path,
+				pathKnown: s.pathKnown && a.known,
+				pos:       w.pos(call.Args[0]),
+				group:     w.outermost(),
+			})
 		}
 
-	// Route names used.
-	case c.is(httpPath, "Context", "RedirectToRoute"),
+	// Route names used, and the parameters given for them.
+	case c.is(httpPath, "Context", "RedirectToRoute", "URLFor"),
 		c.is(httpPath, "Response", "RedirectRoute"),
-		c.is(httpPath, "Router", "URLFor", "URL", "NamedRoute"):
+		c.is(contractsPath, "Response", "RedirectRoute"),
+		c.is(httpPath, "Context", "SignedURL", "TemporarySignedURL"),
+		c.is(httpPath, "Router", "URLFor", "URL", "SignedURL", "TemporarySignedURL"),
+		c.is(facadeRoutePath, "", "URL", "URLFor", "SignedURL", "TemporarySignedURL"):
 		if name, ok := arg(0); ok {
-			v.routeUses = append(v.routeUses, use{w.pos(call.Args[0]), name})
+			u := routeUse{use: use{w.pos(call.Args[0]), name}}
+			params := 1
+			if c.name == "TemporarySignedURL" {
+				params = 2 // after the lifetime
+			}
+			u.params, u.paramsKnown = w.routeParams(call, params)
+			v.routeUses = append(v.routeUses, u)
+		}
+	case c.is(httpPath, "Router", "NamedRoute"), c.is(facadeRoutePath, "", "Has"):
+		if name, ok := arg(0); ok && c.name == "NamedRoute" {
+			v.routeUses = append(v.routeUses, routeUse{use: use{w.pos(call.Args[0]), name}})
 		}
 
 	// Views.
@@ -431,29 +662,33 @@ func (w *walker) visit(call *ast.CallExpr, c callee, s scope) {
 
 	// Config keys.
 	case c.is(contractsPath, "Config", configGetters...),
-		c.is(configPath, "Config", configGetters...):
+		c.is(configPath, "Config", configGetters...),
+		c.is(facadeConfigPath, "", configGetters...):
 		if key, ok := arg(0); ok {
 			v.configUses = append(v.configUses, use{w.pos(call.Args[0]), key})
 		}
-	case c.is(contractsPath, "Config", "Set"), c.is(configPath, "Config", "Set"):
-		if key, ok := arg(0); ok {
-			if v.configSets == nil {
-				v.configSets = map[string]bool{}
-			}
-			v.configSets[key] = true
+	case c.is(contractsPath, "Config", "Set", "Merge"), c.is(configPath, "Config", "Set", "Merge"):
+		key, ok := arg(0)
+		if !ok || c.name == "Merge" {
+			v.configOpen = true
+			return
 		}
+		v.configSets[key] = true
 	case c.is(configPath, "", "Section", "MustSection"):
 		if key, ok := arg(1); ok {
 			v.configUses = append(v.configUses, use{w.pos(call.Args[1]), key})
+			v.sections = append(v.sections, sectionUse{use: use{w.pos(call.Args[1]), key}, typ: w.typeArg(call, c, 0)})
 		}
 	case c.is(configPath, "", "Bind"):
 		if key, ok := arg(0); ok {
 			v.configUses = append(v.configUses, use{w.pos(call.Args[0]), key})
+			v.sections = append(v.sections, sectionUse{use: use{w.pos(call.Args[0]), key}, typ: w.typeArg(call, c, 0)})
 		}
 
-	// A route's own guard.
+	// A route's own guard, and the handler it runs.
 	case c.is(httpPath, "Router", routeMethods...):
 		w.routeGuards(call, call.Args, s)
+		w.routeHandler(call, s)
 	case c.is(httpPath, "Route", "Middleware"):
 		if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
 			if route, ok := sel.X.(*ast.CallExpr); ok {
@@ -462,10 +697,66 @@ func (w *walker) visit(call *ast.CallExpr, c callee, s scope) {
 				}
 			}
 		}
+	case c.is(authPath, "", "Authorize"):
+		if len(call.Args) >= 3 {
+			w.column(call.Args[2], w.typeArg(call, c, 1))
+		}
+
+	// A model bound from a route parameter.
+	case c.is(httpPath, "", "BindModel", "BindModelBy"):
+		if param, ok := arg(1); ok {
+			form, _ := w.enclosingForm()
+			v.binds = append(v.binds, bindUse{pos: w.pos(call.Args[1]), param: param, fn: "http." + c.name, chain: w.enclosing(), form: form})
+		}
+		if c.name == "BindModelBy" && len(call.Args) >= 3 {
+			w.column(call.Args[2], w.typeArg(call, c, 0))
+		}
+	case c.is(httpPath, "Context", "Param", "ParamInt"):
+		// A route parameter read by name: the parameter must be one of
+		// the route's, or the read is always "".
+		if param, ok := arg(0); ok {
+			form, _ := w.enclosingForm()
+			v.binds = append(v.binds, bindUse{pos: w.pos(call.Args[0]), param: param, fn: "ctx." + c.name, verb: "reads", chain: w.enclosing(), form: form})
+		}
+	case c.is(httpPath, "", "ValidateRequest"):
+		// Where a form request is validated: its methods run under the
+		// routes the handler serves.
+		if t := w.typeArg(call, c, 0); t != nil {
+			key, name := types.TypeString(deref(t), nil), types.TypeString(deref(t), relativeToPackage)
+			v.formSites[key] = append(v.formSites[key], w.enclosing())
+			v.formNames[key] = name
+		} else {
+			v.formsOpen = true
+		}
+	case c.is(authPath, "", "AuthorizedModel"):
+		// The model auth.Authorize bound, or BindModel's when it did not:
+		// the parameter and the column are checked as BindModel's are.
+		if param, ok := arg(1); ok {
+			v.binds = append(v.binds, bindUse{pos: w.pos(call.Args[1]), param: param, fn: "auth.AuthorizedModel", chain: w.enclosing()})
+		}
+		if len(call.Args) >= 3 {
+			w.column(call.Args[2], w.typeArg(call, c, 0))
+		}
+
+	// Event names listened for.
+	case c.is(eventsPath, "Dispatcher", "Listen"), c.is(facadeEventPath, "", "Listen"):
+		if name, ok := arg(0); ok {
+			v.listens = append(v.listens, use{w.pos(call.Args[0]), name})
+		}
+	case c.is(eventsPath, "", "ListenQueued"):
+		if name, ok := arg(2); ok {
+			v.listens = append(v.listens, use{w.pos(call.Args[2]), name})
+		}
+
+	// Schedule frequencies and windows.
+	case c.is(schedulePath, "Event", scheduleMethods...):
+		w.schedule(call, c)
 
 	// Relations and columns, on a query or a load.
 	default:
 		w.modelCall(call, c)
+		w.builderCall(call, c)
+		w.schemaCall(call, c)
 	}
 }
 
@@ -477,9 +768,22 @@ var configGetters = []string{
 // check runs the checks that needed the whole module.
 func (v *vetter) check() {
 	v.checkRoutes()
+	v.checkDuplicateRoutes()
+	v.checkRouteParams()
 	v.checkViews()
+	v.checkComponents()
+	v.checkLayout()
 	v.checkConfig()
+	v.checkSections()
 	v.checkAuthorize()
+	v.checkGuardHelpers()
+	v.checkBinds()
+	v.checkEvents()
+	v.checkCommands()
+	v.checkSchedules()
+	v.checkRelationTags()
+	v.checkRules()
+	v.checkAbilities()
 }
 
 func (v *vetter) checkRoutes() {
@@ -494,19 +798,6 @@ func (v *vetter) checkRoutes() {
 			v.report(u.pos, "route", "route %q is not declared", u.name)
 		}
 	}
-}
-
-// routeDeclared matches a used name against the declared ones. A
-// declaration inside a function that receives its router may sit under a
-// group prefix its caller adds, so a declared name matches any use that
-// ends with it.
-func (v *vetter) routeDeclared(name string) bool {
-	for _, declared := range v.declaredRoutes {
-		if name == declared || strings.HasSuffix(name, "."+declared) {
-			return true
-		}
-	}
-	return false
 }
 
 func (v *vetter) checkViews() {

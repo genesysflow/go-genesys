@@ -10,6 +10,7 @@ import (
 	"strings"
 	"text/template"
 
+	"github.com/genesysflow/go-genesys/crypt"
 	"github.com/genesysflow/go-genesys/foundation"
 	"github.com/genesysflow/go-genesys/templates"
 	"github.com/spf13/cobra"
@@ -23,6 +24,9 @@ type TemplateData struct {
 	LowerName  string
 	RouteName  string
 	TableName  string
+
+	// AppKey is the application key written into .env.
+	AppKey string
 }
 
 // NewCmd creates the 'new' command.
@@ -33,7 +37,7 @@ func NewCmd() *cobra.Command {
 		Use:   "new <project-name>",
 		Short: "Create a new Go-Genesys project",
 		Long: `Create a new Go-Genesys project with the recommended directory structure
-and basic configuration files.
+and basic configuration files, its application key already set.
 
 Example:
   genesys new myapp
@@ -43,7 +47,7 @@ Example:
 			projectName := args[0]
 
 			if moduleName == "" {
-				moduleName = projectName
+				moduleName = filepath.Base(projectName)
 			}
 
 			return createProject(projectName, moduleName)
@@ -55,6 +59,66 @@ Example:
 	return cmd
 }
 
+// scaffoldDirs are the directories a new project starts with. Those in
+// keptDirs hold a .gitkeep, so an empty one survives a commit.
+var scaffoldDirs = []string{
+	"app/controllers",
+	"app/middleware",
+	"app/providers",
+	"database/migrations",
+	"database/schema",
+	"bootstrap",
+	"config",
+	"routes",
+	"tests",
+	"storage/logs",
+	"storage/cache",
+	"storage/sessions",
+}
+
+var keptDirs = []string{
+	"database/schema",
+	"storage/logs",
+	"storage/cache",
+	"storage/sessions",
+}
+
+// scaffoldFiles are the files a new project starts with, as path ->
+// template.
+var scaffoldFiles = map[string]string{
+	"main.go":                               "main.go.tmpl",
+	"bootstrap/app.go":                      "bootstrap_app.go.tmpl",
+	"app/providers/app_service_provider.go": "app_service_provider.go.tmpl",
+	"database/migrations/migrations.go":     "migrations.go.tmpl",
+	"routes/web.go":                         "routes_web.go.tmpl",
+	"routes/api.go":                         "routes_api.go.tmpl",
+	"tests/app_test.go":                     "app_test.go.tmpl",
+	".env":                                  "env.tmpl",
+	".env.example":                          "env.tmpl",
+	".gitignore":                            "gitignore.tmpl",
+	"README.md":                             "readme.md.tmpl",
+	"AGENTS.md":                             "agents.md.tmpl",
+	"config/app.yaml":                       "config_app.yaml.tmpl",
+	"config/logging.yaml":                   "config_logging.yaml.tmpl",
+	"config/session.yaml":                   "config_session.yaml.tmpl",
+	"config/database.yaml":                  "config_database.yaml.tmpl",
+	"config/filesystem.yaml":                "config_filesystem.yaml.tmpl",
+	"config/queue.yaml":                     "config_queue.yaml.tmpl",
+	"config/cache.yaml":                     "config_cache.yaml.tmpl",
+	"config/mail.yaml":                      "config_mail.yaml.tmpl",
+}
+
+// projectData is the template data for a project in dir.
+func projectData(dir, moduleName string) TemplateData {
+	name := filepath.Base(dir)
+	return TemplateData{
+		Name:       toPascalCase(name),
+		Package:    moduleName,
+		ModulePath: moduleName,
+		LowerName:  strings.ToLower(name),
+	}
+}
+
 func createProject(name, moduleName string) error {
 	fmt.Printf("Creating new Go-Genesys project: %s\n", name)
 
@@ -63,72 +127,32 @@ func createProject(name, moduleName string) error {
 		return fmt.Errorf("failed to create project directory: %w", err)
 	}
 
-	// Create directory structure
-	dirs := []string{
-		"app/controllers",
-		"app/middleware",
-		"app/providers",
-		"database/migrations",
-		"bootstrap",
-		"config",
-		"routes",
-		"storage/logs",
-		"storage/cache",
-		"storage/sessions",
-	}
-
-	for _, dir := range dirs {
+	for _, dir := range scaffoldDirs {
 		if err := os.MkdirAll(filepath.Join(name, dir), 0755); err != nil {
 			return fmt.Errorf("failed to create directory %s: %w", dir, err)
 		}
 	}
-
-	// Create .gitkeep files in storage directories
-	gitkeepDirs := []string{
-		"storage/logs",
-		"storage/cache",
-		"storage/sessions",
-	}
-	for _, dir := range gitkeepDirs {
+	for _, dir := range keptDirs {
 		gitkeepPath := filepath.Join(name, dir, ".gitkeep")
 		if err := os.WriteFile(gitkeepPath, []byte{}, 0644); err != nil {
 			return fmt.Errorf("failed to create .gitkeep in %s: %w", dir, err)
 		}
 	}
 
-	data := TemplateData{
-		Name:       toPascalCase(name),
-		Package:    moduleName,
-		ModulePath: moduleName,
-		LowerName:  strings.ToLower(name),
-	}
+	data := projectData(name, moduleName)
 
-	// Generate files from templates
-	templates := map[string]string{
-		"main.go":                               "main.go.tmpl",
-		"bootstrap/app.go":                      "bootstrap_app.go.tmpl",
-		"app/providers/app_service_provider.go": "app_service_provider.go.tmpl",
-		"database/migrations/migrations.go":     "migrations.go.tmpl",
-		"routes/web.go":                         "routes_web.go.tmpl",
-		"routes/api.go":                         "routes_api.go.tmpl",
-		".env":                                  "env.tmpl",
-		".env.example":                          "env.tmpl",
-		".gitignore":                            "gitignore.tmpl",
-		"README.md":                             "readme.md.tmpl",
-		"AGENTS.md":                             "agents.md.tmpl",
-		"config/app.yaml":                       "config_app.yaml.tmpl",
-		"config/logging.yaml":                   "config_logging.yaml.tmpl",
-		"config/session.yaml":                   "config_session.yaml.tmpl",
-		"config/database.yaml":                  "config_database.yaml.tmpl",
-		"config/filesystem.yaml":                "config_filesystem.yaml.tmpl",
-	}
-
-	for filename, tmplFilename := range templates {
+	for filename, tmplFilename := range scaffoldFiles {
 		tmplContent, err := loadTemplate(tmplFilename)
 		if err != nil {
 			return fmt.Errorf("failed to load template %s: %w", tmplFilename, err)
 		}
-		if err := generateFile(filepath.Join(name, filename), tmplContent, data); err != nil {
+		fileData := data
+		// The key is the project's own: set in .env, never in the
+		// .env.example that gets committed.
+		if filename == ".env" {
+			fileData.AppKey = crypt.GenerateKey()
+		}
+		if err := generateFile(filepath.Join(name, filename), tmplContent, fileData); err != nil {
 			return fmt.Errorf("failed to create %s: %w", filename, err)
 		}
 	}
@@ -141,8 +165,10 @@ func createProject(name, moduleName string) error {
 	fmt.Printf("Next steps:\n")
 	fmt.Printf("  cd %s\n", name)
 	fmt.Printf("  go mod tidy\n")
-	fmt.Printf("  go run . key:generate\n")
+	fmt.Printf("  go run . migrate\n")
 	fmt.Printf("  go run . serve\n\n")
+	fmt.Printf("Generators work from here, even while the application does not build:\n")
+	fmt.Printf("  genesys make:model Post -m\n\n")
 
 	return nil
 }

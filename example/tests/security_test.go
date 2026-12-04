@@ -177,7 +177,13 @@ func TestLoginRotatesTheSessionID(t *testing.T) {
 	h := boot(t)
 	user := h.author(t)
 
-	h.visit(t, "/login").AssertOK()
+	// A failed attempt stores a session - its errors and old input are
+	// flashed - so the browser holds a session id before it logs in.
+	// (Merely viewing the form stores none: there is nothing to keep.)
+	h.submit(t, "/login", "/login", map[string]string{
+		"email":    user.Email,
+		"password": "not-the-password",
+	}).AssertRedirect()
 	before := h.tc.Cookie("genesys_session")
 	require.NotEmpty(t, before)
 
@@ -205,7 +211,9 @@ func TestLogoutRotatesTheSessionID(t *testing.T) {
 func TestTheSessionCookieIsHTTPOnly(t *testing.T) {
 	h := boot(t)
 
-	response := h.tc.Get("/posts").AssertOK()
+	// A page that writes nothing to the session sets no cookie; a login
+	// attempt - which flashes its errors - does.
+	response := h.submit(t, "/login", "/login", map[string]string{"email": "nobody@example.com", "password": "x"})
 
 	cookie := response.Cookie("genesys_session")
 	require.NotNil(t, cookie, "the response should set a session cookie")
@@ -470,7 +478,8 @@ func TestTheAPIAllowsCrossOriginCallers(t *testing.T) {
 func TestTheSessionCookieIsSecureInProduction(t *testing.T) {
 	h := bootProduction(t)
 
-	cookie := h.tc.Get("/posts").AssertOK().Cookie("genesys_session")
+	cookie := h.submit(t, "/login", "/login", map[string]string{"email": "nobody@example.com", "password": "x"}).
+		Cookie("genesys_session")
 	require.NotNil(t, cookie)
 	assert.True(t, cookie.Secure, "a production session cookie must be Secure")
 	assert.True(t, cookie.HttpOnly)

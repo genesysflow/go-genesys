@@ -36,7 +36,7 @@ func TestSelectDoesNotEmitClientSQL(t *testing.T) {
 	// Quoted, so it is the (nonsense) identifier it was passed as
 	// rather than a subquery the database will run.
 	assert.Equal(t,
-		`SELECT "id", "(SELECT password FROM users LIMIT 1)" FROM "users"`,
+		"SELECT `id`, `(SELECT password FROM users LIMIT 1)` FROM `users`",
 		sql)
 }
 
@@ -48,7 +48,7 @@ func TestAddSelectDoesNotEmitClientSQL(t *testing.T) {
 		ToSQL()
 
 	assert.Equal(t,
-		`SELECT "id", "(SELECT password FROM users)" FROM "users"`,
+		"SELECT `id`, `(SELECT password FROM users)` FROM `users`",
 		sql)
 }
 
@@ -61,7 +61,7 @@ func TestSelectRawEmitsTheExpression(t *testing.T) {
 		ToSQL()
 
 	assert.Contains(t, sql, "COUNT(*) AS total")
-	assert.Contains(t, sql, `"id"`)
+	assert.Contains(t, sql, "`id`")
 }
 
 // The aggregates keep working, since they build their own expressions.

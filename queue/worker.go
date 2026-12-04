@@ -51,8 +51,15 @@ type Worker struct {
 	TracerProvider trace.TracerProvider
 
 	// OnError, when set, is called with processing errors (job failures
-	// and infrastructure errors) so callers can log them.
+	// and infrastructure errors) so callers can log them. A job's own
+	// failure - its error, or a payload or model that would not load - is
+	// a *JobError.
 	OnError func(err error)
+
+	// OnJob, when set, is called once for every job the worker settles -
+	// done, released for a retry, failed for good - after the driver has
+	// been told. queue:work prints a line from it.
+	OnJob func(result JobResult)
 
 	// middleware wraps every job's execution (see Use).
 	middleware []JobMiddleware
@@ -60,6 +67,107 @@ type Worker struct {
 	// restart signalling (see WatchRestart).
 	restartStore cache.Store
 	startedAt    time.Time
+}
+
+// JobStatus is what became of a job the worker processed.
+type JobStatus int
+
+const (
+	// JobDone: the job succeeded and was deleted.
+	JobDone JobStatus = iota
+
+	// JobRetrying: the attempt failed and the job was released for
+	// another.
+	JobRetrying
+
+	// JobFailed: the job failed for good and was moved to the failed
+	// jobs.
+	JobFailed
+
+	// JobDeferred: WithoutOverlapping found a sibling running, so the job
+	// was put back without consuming an attempt.
+	JobDeferred
+)
+
+// String renders the status the way queue:work prints it.
+func (s JobStatus) String() string {
+	switch s {
+	case JobDone:
+		return "DONE"
+	case JobRetrying:
+		return "RETRY"
+	case JobFailed:
+		return "FAIL"
+	case JobDeferred:
+		return "DEFERRED"
+	}
+	return fmt.Sprintf("JobStatus(%d)", int(s))
+}
+
+// JobResult describes one job the worker settled (see Worker.OnJob).
+type JobResult struct {
+	// Name is the job's registered name.
+	Name string
+
+	// Queue is the queue it was popped from.
+	Queue string
+
+	// Attempt is this attempt's number, from 1; Tries the most it gets.
+	Attempt, Tries int
+
+	Status JobStatus
+
+	// Err is why the attempt failed, or was deferred.
+	Err error
+
+	// Duration is how long the attempt took, loading its models included.
+	Duration time.Duration
+
+	// RetryIn is the delay before a retried or deferred job is available
+	// again.
+	RetryIn time.Duration
+}
+
+// JobError is a job's own failure as the worker reports it to OnError:
+// the job returned an error or panicked, or its payload or models would
+// not load. Anything else OnError receives is the queue's own trouble.
+type JobError struct {
+	// Name is the job's registered name.
+	Name string
+
+	// Attempt is the failed attempt's number.
+	Attempt int
+
+	// Err is the underlying error.
+	Err error
+
+	message string
+}
+
+func (e *JobError) Error() string { return e.message }
+
+func (e *JobError) Unwrap() error { return e.Err }
+
+// jobError wraps err, reported as message.
+func jobError(name string, attempt int, err error, message string) *JobError {
+	return &JobError{Name: name, Attempt: attempt, Err: err, message: message}
+}
+
+// settle tells OnJob what became of a job.
+func (w *Worker) settle(reserved *ReservedJob, tries int, status JobStatus, err error, started time.Time, retryIn time.Duration) {
+	if w.OnJob == nil {
+		return
+	}
+	w.OnJob(JobResult{
+		Name:     reserved.Name,
+		Queue:    reserved.Queue,
+		Attempt:  reserved.Attempts,
+		Tries:    tries,
+		Status:   status,
+		Err:      err,
+		Duration: time.Since(started),
+		RetryIn:  retryIn,
+	})
 }
 
 // NewWorker creates a worker for the given driver.
@@ -124,15 +232,18 @@ func (w *Worker) RunOnceContext(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 
+	started := time.Now()
 	job, envelope, pending, err := decodeEnvelope(reserved.Payload)
 	if err != nil {
 		// Unresolvable payloads can never succeed: fail them immediately.
 		if failErr := w.driver.Fail(reserved, err); failErr != nil {
 			return true, failErr
 		}
-		w.report(err)
+		w.report(jobError(reserved.Name, reserved.Attempts, err, err.Error()))
+		w.settle(reserved, reserved.Attempts, JobFailed, err, started, 0)
 		return true, nil
 	}
+	tries := w.triesFor(job)
 
 	// Give queue-aware jobs (chains, batches) a handle back to the
 	// driver so they can dispatch their continuation.
@@ -153,15 +264,21 @@ func (w *Worker) RunOnceContext(ctx context.Context) (bool, error) {
 
 	if err := w.loadModels(jobCtx, envelope.Job, job, pending); err != nil {
 		telemetry.End(span, err)
-		w.report(err)
-		if errors.Is(err, errLoadingModel) && reserved.Attempts < w.triesFor(job) {
+		w.report(jobError(reserved.Name, reserved.Attempts, err, err.Error()))
+		if errors.Is(err, errLoadingModel) && reserved.Attempts < tries {
 			// The payload is fine; the database was not. Try again later.
-			return true, w.driver.Release(reserved, w.backoffFor(job))
+			backoff := w.backoffFor(job)
+			if err := w.driver.Release(reserved, backoff); err != nil {
+				return true, err
+			}
+			w.settle(reserved, tries, JobRetrying, err, started, backoff)
+			return true, nil
 		}
 		// The model is gone, or will not load: no attempt can succeed.
 		if failErr := w.driver.Fail(reserved, err); failErr != nil {
 			return true, failErr
 		}
+		w.settle(reserved, tries, JobFailed, err, started, 0)
 		return true, nil
 	}
 
@@ -174,27 +291,40 @@ func (w *Worker) RunOnceContext(ctx context.Context) (bool, error) {
 			// without consuming an attempt.
 			reserved.Attempts--
 			notifySettled(job, jobErr, true)
-			return true, w.driver.Release(reserved, w.backoffFor(job))
+			backoff := w.backoffFor(job)
+			if err := w.driver.Release(reserved, backoff); err != nil {
+				return true, err
+			}
+			w.settle(reserved, tries, JobDeferred, jobErr, started, backoff)
+			return true, nil
 		}
-		w.report(fmt.Errorf("queue: job %s failed (attempt %d): %w", reserved.Name, reserved.Attempts, jobErr))
+		w.report(jobError(reserved.Name, reserved.Attempts, jobErr,
+			fmt.Sprintf("queue: job %s failed (attempt %d): %v", reserved.Name, reserved.Attempts, jobErr)))
 		// A chain link or batch member whose model was deleted: no
 		// attempt can succeed.
-		if reserved.Attempts >= w.triesFor(job) || errors.Is(jobErr, errModelMissing) {
+		if reserved.Attempts >= tries || errors.Is(jobErr, errModelMissing) {
 			notifySettled(job, jobErr, false)
 			if err := w.driver.Fail(reserved, jobErr); err != nil {
 				return true, err
 			}
+			w.settle(reserved, tries, JobFailed, jobErr, started, 0)
 			return true, nil
 		}
 		notifySettled(job, jobErr, true)
-		if err := w.driver.Release(reserved, w.backoffFor(job)); err != nil {
+		backoff := w.backoffFor(job)
+		if err := w.driver.Release(reserved, backoff); err != nil {
 			return true, err
 		}
+		w.settle(reserved, tries, JobRetrying, jobErr, started, backoff)
 		return true, nil
 	}
 
 	notifySettled(job, nil, false)
-	return true, w.driver.Delete(reserved)
+	if err := w.driver.Delete(reserved); err != nil {
+		return true, err
+	}
+	w.settle(reserved, tries, JobDone, nil, started, 0)
+	return true, nil
 }
 
 // settlementAware jobs (batch wrappers) learn the final outcome of a

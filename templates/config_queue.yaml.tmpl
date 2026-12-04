@@ -1,0 +1,18 @@
+# Queue Configuration
+
+# sync runs a dispatched job at once, in the process that dispatched it:
+# nothing to set up, and nothing to run. Switch to database (or redis)
+# to hand jobs to a worker - `go run . queue:work` - instead.
+default: ${QUEUE_CONNECTION:-sync}
+
+connections:
+  sync:
+    driver: sync
+
+  # The database queue needs its tables: add a migration whose Up calls
+  # queue.CreateJobsTables(builder) (and Down queue.DropJobsTables).
+  database:
+    driver: database
+    table: jobs
+    failed_table: failed_jobs
+    queue: default

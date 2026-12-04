@@ -75,11 +75,12 @@ func (e *Event) Yearly() *Event { return e.Cron("0 0 1 1 *") }
 
 // Timezone evaluates the event's schedule in the given location, so
 // "daily at 09:00" means 09:00 there rather than 09:00 UTC. An unknown
-// name is reported when the event runs.
+// name is an error in the schedule (see Schedule.Err), which stops the
+// application from booting.
 func (e *Event) Timezone(name string) *Event {
 	location, err := time.LoadLocation(name)
 	if err != nil {
-		e.err = fmt.Errorf("schedule: unknown timezone %q: %w", name, err)
+		e.fail(fmt.Errorf("schedule: unknown timezone %q: %w", name, err))
 		return e
 	}
 	e.location = location
@@ -126,12 +127,12 @@ func (e *Event) UnlessBetween(start, end string) *Event {
 func (e *Event) timeFilter(start, end string, inside bool) {
 	from, err := parseClock(start)
 	if err != nil {
-		e.err = err
+		e.fail(err)
 		return
 	}
 	to, err := parseClock(end)
 	if err != nil {
-		e.err = err
+		e.fail(err)
 		return
 	}
 

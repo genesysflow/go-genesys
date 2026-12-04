@@ -28,5 +28,5 @@ func TestGeneratorNamesCannotTraversePaths(t *testing.T) {
 	entries, err := os.ReadDir(filepath.Join(base, "app", "jobs"))
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
-	assert.Equal(t, "outsideevil_job.go", entries[0].Name())
+	assert.Equal(t, "outsideevil.go", entries[0].Name())
 }

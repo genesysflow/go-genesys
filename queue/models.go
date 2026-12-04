@@ -62,9 +62,18 @@ func modelFieldsOf(t reflect.Type) ([]modelField, error) {
 	var err error
 	for i := range t.NumField() {
 		field := t.Field(i)
+		if value, tagged := field.Tag.Lookup("queue"); tagged && value != "model" {
+			// queue:"modle" used to be ignored, and the whole model went
+			// into the payload: the worker ran on a stale copy.
+			err = fmt.Errorf("queue: %s.%s has an unknown queue tag %q (the only one is queue:\"model\")", t.Name(), field.Name, value)
+			break
+		}
 		if field.Tag.Get("queue") != "model" {
 			if field.Anonymous {
-				if promoted := taggedWithin(field.Type, 0); promoted != "" {
+				if promoted, value := taggedWithin(field.Type, 0); promoted != "" && value != "model" {
+					err = fmt.Errorf("queue: %s.%s, inside the embedded %s, has an unknown queue tag %q (the only one is queue:\"model\")", t.Name(), promoted, field.Name, value)
+					break
+				} else if promoted != "" {
 					// encoding/json promotes it into the job, where the
 					// queue would not see it to replace it with its key.
 					err = fmt.Errorf("queue: %s.%s is tagged queue:\"model\" inside the embedded %s; declare it on the job itself", t.Name(), promoted, field.Name)
@@ -188,27 +197,27 @@ func encodesAsObject(t reflect.Type) bool {
 
 var textMarshaler = reflect.TypeFor[encoding.TextMarshaler]()
 
-// taggedWithin names a `queue:"model"` field an embedded struct of type t
-// would promote into the job, or returns "".
-func taggedWithin(t reflect.Type, depth int) string {
+// taggedWithin names a field with a queue tag that an embedded struct of
+// type t would promote into the job, with the tag's value, or returns "".
+func taggedWithin(t reflect.Type, depth int) (string, string) {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
 	if t.Kind() != reflect.Struct || depth > 8 {
-		return ""
+		return "", ""
 	}
 	for i := range t.NumField() {
 		field := t.Field(i)
-		if field.Tag.Get("queue") == "model" {
-			return field.Name
+		if value, tagged := field.Tag.Lookup("queue"); tagged {
+			return field.Name, value
 		}
 		if field.Anonymous {
-			if name := taggedWithin(field.Type, depth+1); name != "" {
-				return name
+			if name, value := taggedWithin(field.Type, depth+1); name != "" {
+				return name, value
 			}
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // withoutModels is the job with its `queue:"model"` fields cleared, for

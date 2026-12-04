@@ -2,7 +2,6 @@ package tests
 
 import (
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,16 +9,14 @@ import (
 	"github.com/genesysflow/go-genesys/auth"
 	"github.com/genesysflow/go-genesys/container"
 	"github.com/genesysflow/go-genesys/database"
-	"github.com/genesysflow/go-genesys/database/migrations"
 	"github.com/genesysflow/go-genesys/example/app/models"
 	"github.com/genesysflow/go-genesys/example/bootstrap"
 	"github.com/genesysflow/go-genesys/example/database/factories"
 	"github.com/genesysflow/go-genesys/foundation"
 	genhttp "github.com/genesysflow/go-genesys/http"
-	"github.com/genesysflow/go-genesys/http/middleware"
 	"github.com/genesysflow/go-genesys/mail"
-	"github.com/genesysflow/go-genesys/notifications"
 	"github.com/genesysflow/go-genesys/queue"
+	"github.com/genesysflow/go-genesys/testutil/apptest"
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
 )
@@ -40,89 +37,28 @@ type harness struct {
 }
 
 // boot builds the application exactly as `serve` does - every provider,
-// the real routes, the real middleware - against a throwaway database.
-// A wiring regression fails here, not in production.
-func boot(t *testing.T) *harness {
+// the real routes, the real middleware - against a throwaway database,
+// through testutil/apptest. A wiring regression fails here, not in
+// production.
+func boot(t *testing.T, opts ...apptest.Option) *harness {
 	t.Helper()
 
-	// Each test gets its own database. Shared-cache in-memory sqlite is
-	// still one database per DSN, so the name carries the test's name.
-	t.Setenv("DB_DATABASE", "file:"+t.Name()+"?mode=memory&cache=shared")
-	// Not overridden when a test asked for another environment: the
-	// difference between environments is what some of them are testing.
-	if os.Getenv("APP_ENV") == "" {
-		t.Setenv("APP_ENV", "testing")
+	// The example's root, not the framework's: the example shares the
+	// framework's go.mod, so the nearest one is a directory too far up.
+	// Config, views and storage are addressed relative to the example.
+	root := appRoot(t)
+	app := apptest.Boot(t, func(...string) *foundation.Application {
+		return bootstrap.App(root)
+	}, opts...)
+
+	return &harness{
+		app:    app.App,
+		kernel: app.Kernel,
+		tc:     app.Browser(),
+		mailer: app.Mail,
+		jobs:   app.Queue,
+		tokens: container.MustResolve[*auth.TokenRepository](app.App),
 	}
-
-	// Sessions in memory: a test should leave nothing behind on disk,
-	// and each test gets its own store with its own kernel.
-	t.Setenv("SESSION_DRIVER", "memory")
-	t.Setenv("APP_KEY", "base64:dGVzdGluZy1rZXktMzItYnl0ZXMtbG9uZy0xMjM0NTY=")
-
-	// The example's root, not the tests directory: config, views and
-	// storage are addressed relative to it.
-	app := bootstrap.App(appRoot(t))
-	require.NoError(t, app.Boot())
-
-	migrator := container.MustResolve[*migrations.Migrator](app)
-	_, err := migrator.Run()
-	require.NoError(t, err)
-
-	// Mail goes to an array, not a mail server, so a test can read what
-	// would have been sent.
-	mailer := mail.NewArrayMailer(mail.Config{FromAddress: "blog@example.com", FromName: "The Genesys Blog"})
-	mail.SetDefaultMailer(mailer)
-
-	// The notification manager was built at boot with the configured
-	// mailer; point it at the array too, so what a notification sends is
-	// readable here.
-	if notifier, err := container.Resolve[*notifications.Manager](app); err == nil {
-		notifier.SetMailer(mailer)
-	}
-
-	// Jobs stay in memory until a test drains them, which is what makes
-	// "the request queued the work" assertable.
-	jobs := queue.NewMemoryQueue()
-	queueManager := container.MustResolve[*queue.Manager](app)
-	queueManager.Register("testing", jobs)
-	queueManager.SetDefaultConnection("testing")
-
-	kernelConfig := container.MustResolve[*genhttp.KernelConfig](app)
-	kernelConfig.DisableStartupMessage = true
-
-	// Built exactly as `serve` builds it - the kernel installs the
-	// session middleware from the registered manager, so a test cannot
-	// pass on wiring the application does not have.
-	kernel := genhttp.NewKernel(app, *kernelConfig)
-
-	routes := container.MustResolve[func(*genhttp.Router)](app)
-	globalMiddleware := container.MustResolve[[]genhttp.MiddlewareFunc](app)
-	kernel.Use(globalMiddleware...)
-	routes(kernel.Router())
-
-	// A browser always states what it accepts, and the framework reads
-	// that to decide between an HTML redirect and a JSON error body. A
-	// test driving the HTML site has to say the same thing, or it is
-	// exercising the API's behaviour by accident.
-	browser := genhttp.NewTestCase(t, kernel).
-		WithHeader("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-
-	h := &harness{
-		app:    app,
-		kernel: kernel,
-		tc:     browser,
-		mailer: mailer,
-		jobs:   jobs,
-		tokens: container.MustResolve[*auth.TokenRepository](app),
-	}
-
-	t.Cleanup(func() {
-		manager := container.MustResolve[*database.Manager](app)
-		_ = manager.Close()
-		database.SetDefault(nil)
-	})
-
-	return h
 }
 
 // bootProduction boots the application as it runs on a production box,
@@ -131,15 +67,14 @@ func boot(t *testing.T) *harness {
 func bootProduction(t *testing.T) *harness {
 	t.Helper()
 
-	t.Setenv("APP_ENV", "production")
-	t.Setenv("APP_DEBUG", "false")
-
-	// A deployment does not carry the developer's .env, so the config
-	// defaults are what actually apply there - which is the point of
-	// checking them.
-	t.Setenv("SESSION_SECURE", "")
-
-	return boot(t)
+	return boot(t,
+		apptest.WithEnv("APP_ENV", "production"),
+		apptest.WithEnv("APP_DEBUG", "false"),
+		// A deployment does not carry the developer's .env, so the config
+		// defaults are what actually apply there - which is the point of
+		// checking them.
+		apptest.WithEnv("SESSION_SECURE", ""),
+	)
 }
 
 // appRoot returns the example application's directory, which is the
@@ -198,7 +133,8 @@ func (h *harness) signIn(t *testing.T, user *models.User) *models.User {
 }
 
 // testOrigin is the origin fiber's test transport gives a request, and
-// so the origin a browser driving these tests would report.
+// so the origin a browser driving these tests would report - where a
+// "back" redirect after a failed form points.
 const testOrigin = "http://example.com"
 
 // age backdates a row's updated_at, so a test can reach a state that
@@ -296,38 +232,23 @@ func (h *harness) visit(t *testing.T, path string) *genhttp.TestResponse {
 	return h.tc.Get(path)
 }
 
-// csrfToken reads the token minted for the current page.
-func (h *harness) csrfToken(t *testing.T) string {
+// onAPage makes sure the browser has fetched a page, which is what mints
+// the CSRF token a form carries.
+func (h *harness) onAPage(t *testing.T) {
 	t.Helper()
 
 	if h.page == "" {
 		h.visit(t, "/posts").AssertOK()
 	}
-
-	token := h.tc.Cookie(middleware.DefaultCSRFConfig().CookieName)
-	require.NotEmpty(t, token, "a safe request should mint a CSRF token")
-	return token
 }
 
-// form posts a form from wherever the browser currently is, with the
-// CSRF token attached the way a rendered form carries it.
+// form posts a form from wherever the browser currently is. The browser
+// client adds the CSRF token and the Referer, as a rendered form would.
 func (h *harness) form(t *testing.T, action string, fields map[string]string) *genhttp.TestResponse {
 	t.Helper()
 
-	values := make(map[string]string, len(fields)+1)
-	for key, value := range fields {
-		values[key] = value
-	}
-	values[middleware.DefaultCSRFConfig().FieldName] = h.csrfToken(t)
-
-	request := genhttp.Post(action).WithForm(values)
-	if h.page != "" {
-		// Absolute, as the spec requires and as browsers send it: the
-		// CSRF middleware compares the Referer's host with the request's.
-		request.WithHeader("Referer", testOrigin+h.page)
-	}
-
-	return h.tc.Do(request)
+	h.onAPage(t)
+	return h.tc.Do(genhttp.Post(action).WithForm(fields))
 }
 
 // formRequest builds a form submission with a method other than POST -
@@ -337,22 +258,15 @@ func (h *harness) form(t *testing.T, action string, fields map[string]string) *g
 func (h *harness) formRequest(t *testing.T, method, action string, fields map[string]string) *genhttp.TestRequest {
 	t.Helper()
 
-	values := make(map[string]string, len(fields)+1)
-	for key, value := range fields {
-		values[key] = value
+	h.onAPage(t)
+	if fields == nil {
+		fields = map[string]string{}
 	}
-	values[middleware.DefaultCSRFConfig().FieldName] = h.csrfToken(t)
-
-	request := genhttp.NewTestRequest(method, action).WithForm(values)
-	if h.page != "" {
-		request.WithHeader("Referer", testOrigin+h.page)
-	}
-	return request
+	return genhttp.NewTestRequest(method, action).WithForm(fields)
 }
 
 // browserForm posts a form the way a browser actually does: as a POST,
-// with the verb declared in the _method field that method_field renders,
-// the CSRF token, and the Referer of the page the form was on.
+// with the verb declared in the _method field that method_field renders.
 //
 // It exists because formRequest sends the real verb, which no browser
 // can - so a route reachable only through a form was, for a long time,
@@ -360,19 +274,12 @@ func (h *harness) formRequest(t *testing.T, method, action string, fields map[st
 func (h *harness) browserForm(t *testing.T, method, action string, fields map[string]string) *genhttp.TestResponse {
 	t.Helper()
 
-	values := make(map[string]string, len(fields)+2)
+	values := make(map[string]string, len(fields)+1)
 	for key, value := range fields {
 		values[key] = value
 	}
 	values["_method"] = method
-	values[middleware.DefaultCSRFConfig().FieldName] = h.csrfToken(t)
-
-	request := genhttp.Post(action).WithForm(values)
-	if h.page != "" {
-		request.WithHeader("Referer", testOrigin+h.page)
-	}
-
-	return h.tc.Do(request)
+	return h.form(t, action, values)
 }
 
 // editForm opens a post's edit page and saves it, which is the gesture

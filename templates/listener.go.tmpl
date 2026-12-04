@@ -2,10 +2,11 @@ package listeners
 {{if .Event}}
 import events "{{.EventsImport}}"
 
-// {{.Name}} handles the {{.Event}} event. Register it where the
-// dispatcher is wired up:
+// {{.Name}} handles the {{.Event}} event. Register it in bootstrap/app.go:
 //
-//	events.Listen(dispatcher, listeners.{{.Name}})
+//	WithEvents(func(dispatcher *events.Dispatcher) {
+//	    events.Listen(dispatcher, listeners.{{.Name}})
+//	})
 func {{.Name}}(event *events.{{.Event}}) error {
 	// Handle the event here.
 	return nil
@@ -13,12 +14,14 @@ func {{.Name}}(event *events.{{.Event}}) error {
 {{else}}
 import "github.com/genesysflow/go-genesys/events"
 
-// {{.Name}} handles an event. Register it under the event's name:
+// {{.Name}} handles any event, registered under the event's name - its
+// Name(), or for a plain struct its type's full name:
 //
-//	dispatcher.Listen("order_shipped", listeners.{{.Name}})
+//	dispatcher.Listen(events.NameOf(&appevents.OrderShipped{}), listeners.{{.Name}})
 //
-// To have the event arrive as its own type instead, name it when
-// generating the listener: make:listener {{.Name}} --event OrderShipped
+// To have the event arrive as its own type instead, checked by the
+// compiler, name it when generating the listener:
+// make:listener {{.Name}} --event OrderShipped
 func {{.Name}}(event events.Event) error {
 	// Handle the event here.
 	return nil

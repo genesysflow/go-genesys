@@ -162,7 +162,7 @@ func decodeEnvelope(body []byte) (Job, payload, []pendingModel, error) {
 	factory, ok := factories[env.Job]
 	registryMu.RUnlock()
 	if !ok {
-		return nil, env, nil, fmt.Errorf("queue: job %q is not registered - call queue.Register before starting the worker", env.Job)
+		return nil, env, nil, fmt.Errorf("queue: job %q is not registered - list it in WithJobs(...) in bootstrap/app.go (or call queue.Register or queue.RegisterJobType) so the worker can rebuild it", env.Job)
 	}
 	job := factory()
 	if len(env.Data) == 0 {

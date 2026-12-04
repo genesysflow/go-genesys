@@ -17,6 +17,41 @@ connections:
     database: storage/database.sqlite
 ```
 
+### SQLite connection defaults
+
+`database` is a path (`storage/database.sqlite`, `:memory:`) or a URI
+(`file:app.db?mode=rwc`). Every SQLite connection the framework opens
+adds these driver parameters, unless the DSN already sets them:
+
+| Parameter | Effect |
+|---|---|
+| `_time_format=sqlite`, `_timezone=UTC` | `time.Time` values are written as `2026-12-04 19:26:26.5+00:00` in UTC, as columns and as bound arguments. SQLite's `date()`/`datetime()` read this form, and it compares correctly as text. Rows written in the older Go `String()` form (`2026-12-04 19:26:26 +0000 UTC`) still read back. |
+| `_busy_timeout=5000` | A connection waits up to 5s for another one's lock, a second queue worker say, instead of failing at once with `SQLITE_BUSY`. |
+| `_foreign_keys=1` | Only with `foreign_key_constraints: true`. Set on every pooled connection. |
+
+To change one, set it yourself, for example
+`database: storage/app.db?_busy_timeout=15000`. WAL mode is not turned
+on for you, because it is a lasting change to the database file. Add
+`?_journal_mode=WAL` to opt in.
+
+Old time rows read back, but SQLite's `date()` and text comparisons
+still see them in the old format until they are written again. To
+convert a column in place, run
+`UPDATE t SET col = strftime('%Y-%m-%d %H:%M:%S+00:00', substr(col, 1, 19))`,
+but only if every value was written in UTC.
+
+On SQLite the query builder and the schema builder quote identifiers
+with backticks (`` `title` ``), as on MySQL. SQLite reads a
+double-quoted name that matches no column as a string literal, so a
+misspelt `"titel"` used to silently match nothing. A misspelt
+`` `titel` `` is always an error (`no such column: titel`), wherever
+the builder names a column: select, where, group, order, update,
+indexes. Raw SQL you write keeps SQLite's own rules. To make SQLite
+refuse double-quoted strings there too, add `?_dqs=0` to the DSN. Only
+do that on a database whose views and triggers use single-quoted
+strings, because a view or trigger body with a double-quoted literal
+fails under it.
+
 ## Query builder
 
 ```go
@@ -39,6 +74,15 @@ rows, err = db.Table("users").
     Having("count", ">", 3).
     OrderByDesc("created_at").
     Limit(10).Offset(20).
+    Get()
+
+// Raw expressions, with ? bindings, where a column will not do
+rows, err = db.Table("clicks").
+    SelectRaw("date(created_at) AS day", "COUNT(*) AS clicks").
+    WhereRaw("created_at >= ?", since).
+    GroupByRaw("date(created_at)").
+    HavingRaw("COUNT(*) > ?", 10).   // OrHavingRaw joins with OR
+    OrderByRaw("day DESC").          // takes no bindings
     Get()
 
 // Aggregates and helpers
@@ -95,6 +139,37 @@ adults, err := database.Query[User]().
 page, err := database.Query[User]().Latest().Paginate(1, 15) // typed paginator
 ```
 
+### Pagination links
+
+`ModelPaginator`, `query.Paginator` and `query.SimplePaginator` build
+their page links from the current request's URL. Each link sets the
+`page` parameter and keeps every other one, so a filtered or sorted
+listing stays filtered and sorted:
+
+```go
+page, err := database.Query[Post]().Where("draft", false).Paginate(ctx.QueryInt("page", 1), 20)
+here := ctx.Request().FullURL()
+
+page.HasPages()             // more than one page
+page.HasMorePages()         // a next page exists (OnLastPage is the opposite)
+page.HasPrevious()          // a previous page exists (OnFirstPage is the opposite)
+page.NextPageURL(here)      // "" on the last page
+page.PreviousPageURL(here)  // "" on the first page
+page.PageURL(here, 5)
+page.Window(2)              // page 10 of 20: [1 2 0 8 9 10 11 12 0 19 20]; 0 is a gap
+```
+
+In a template, with `here` passed in the view data:
+
+```html
+{{range .Page.Window 2}}
+  {{if eq . 0}}…{{else}}<a href="{{$.Page.PageURL $.Here .}}">{{.}}</a>{{end}}
+{{end}}
+{{with .Page.NextPageURL .Here}}<a href="{{.}}" rel="next">Next</a>{{end}}
+```
+
+These are methods, so the JSON a paginator serializes to is unchanged.
+
 ## Table descriptors
 
 Column and relation names are strings: `Where("slug", ...)`,
@@ -111,16 +186,39 @@ _ = database.Load(post, models.Posts.Comments)
 ```
 
 A renamed or removed field is then a compile error wherever it was
-used. `models.Posts.Query()` is `database.Query[models.Post]()`,
-`models.Posts.TableName()` the table, and building the descriptor
-checks the model's `rel` and `db` tags as the program starts - an
-unknown relation kind or cast panics then, not on the first query that
-loads it.
+used. `models.Posts.Query()` is `database.Query[models.Post]()`, and
+`models.Posts.TableName()` is the table.
+
+Building a descriptor checks the model's `rel` and `db` tags as the
+program starts, when the models package is initialised. Each of these
+panics then, not on the first query that loads the relation:
+
+- an unknown relation kind or cast;
+- a relation on a field of the wrong shape, or pointing at a malformed
+  model;
+- a relation key that is not a `db` column of the model it belongs on.
+  That covers `fk` and `ok`, a through relation's `sk`, the `<as>_id`
+  column of a `morphOne`/`morphMany`, and both `<as>_id` and
+  `<as>_type` on a `morphTo`. `rel:"belongsTo,fk:ownr_id"` is refused
+  when the model has no `ownr_id` column.
+
+Pivot and intermediate tables are not models, so nothing in the program
+describes them. A misspelt `pivot`, `pfk`, `prk` or `through` table, or
+the `fk` of a through relation, only fails when the query runs. Models
+without a descriptor are checked when they are first used.
 
 ```bash
 genesys models              # writes app/models/tables_gen.go
 genesys models --check      # fails if it is out of date, for CI
 ```
+
+A descriptor is written for every struct in the package that embeds
+`database.Model`. It is also written for every exported struct that
+says it maps a table: one with a `TableName()` method, or with a field
+tagged `db` or `rel`. A struct that other structs of the package embed
+is a set of shared columns, not a table, so it gets none. Neither does
+a struct with none of those marks, since nothing tells it apart from a
+plain Go type.
 
 `make:model` regenerates the file. The models are read from source,
 not compiled, so it can be regenerated after a change that broke the old
@@ -160,6 +258,55 @@ func (m *CreateUsersTable) Up(builder *schema.Builder) error {
 Foreign key tables are inferred when omitted (`user_id` → `users.id`).
 Run with `migrate`, undo with `migrate:rollback` / `migrate:reset`, rebuild
 with `migrate:fresh`.
+
+Migrations run in the order of the timestamp their name starts with
+(`2026_12_04_192626_create_posts_table`). Two created in the same second
+run in the order `WithMigrations` lists them, which `make:migration`
+keeps in creation order, so a parent table created just before its
+child still comes first. Names without a timestamp sort by name.
+
+### Column types
+
+| Method | SQLite | PostgreSQL | MySQL |
+|---|---|---|---|
+| `ID(name...)` | `INTEGER PRIMARY KEY AUTOINCREMENT` | `SERIAL PRIMARY KEY` | `INT AUTO_INCREMENT PRIMARY KEY` |
+| `BigIncrements(name)` | `INTEGER PRIMARY KEY AUTOINCREMENT` | `BIGSERIAL PRIMARY KEY` | `BIGINT AUTO_INCREMENT PRIMARY KEY` |
+| `String(name, length...)` | `VARCHAR(255)` | `VARCHAR(255)` | `VARCHAR(255)` |
+| `Text(name)` | `TEXT` | `TEXT` | `TEXT` |
+| `Integer(name)` | `INTEGER` | `INTEGER` | `INT` |
+| `BigInteger(name)` | `INTEGER` | `BIGINT` | `BIGINT` |
+| `ForeignID(name)` | `INTEGER` | `BIGINT` | `BIGINT UNSIGNED` |
+| `Boolean(name)` | `BOOLEAN` | `BOOLEAN` | `TINYINT(1)` |
+| `Decimal(name, precision, scale)` | `DECIMAL(p,s)` | `DECIMAL(p,s)` | `DECIMAL(p,s)` |
+| `Float(name)` | `FLOAT` | `FLOAT` | `FLOAT` |
+| `Date(name)` | `DATE` | `DATE` | `DATE` |
+| `DateTime(name)` | `DATETIME` | `TIMESTAMP` | `DATETIME` |
+| `Timestamp(name)` | `TIMESTAMP` | `TIMESTAMP` | `TIMESTAMP` |
+| `JSON(name)` | `TEXT` | `JSONB` | `JSON` |
+| `UUID(name)` | `VARCHAR(36)` | `UUID` | `CHAR(36)` |
+| `Enum(name, values...)` | `VARCHAR(255)` + `CHECK (… IN (…))` | `VARCHAR(255)` + `CHECK (… IN (…))` | `ENUM(…)` |
+| `Timestamps()` | nullable `created_at`, `updated_at` | | |
+| `SoftDeletes()` | nullable `deleted_at` | | |
+
+Columns are `NOT NULL` unless you chain `.Nullable()`. The other column
+modifiers are `.Default(v)`, `.Unique()`, `.Index()` and `.Comment(text)`
+(written on PostgreSQL and MySQL; SQLite has no column comments).
+Table-level `Index(cols...)`, `Unique(cols...)`, `Primary(cols...)` and
+`Foreign(col)` (with `.References`, `.On`, `.OnDelete`/`.OnUpdate`,
+`.CascadeOnDelete`, `.NullOnDelete`, `.RestrictOnDelete`) declare
+indexes and constraints. `AddColumn(name, type)` takes any type the
+database understands.
+
+Inside `builder.Table(...)`, which changes an existing table, use the
+`Add*` forms instead: `AddString`, `AddText`, `AddInteger`,
+`AddBigInteger`, `AddBoolean`, `AddDecimal`, `AddFloat`, `AddDate`,
+`AddDateTime`, `AddTimestamp`, `AddJSON`, `AddUUID` and `AddEnum`. The
+other changes are `DropColumn`, `RenameColumn`, `ModifyColumn(name)`
+(chain the new type, such as `.String(100)` or `.JSON()`, and
+`.Nullable()` or `.Default(v)`), `DropIndex`, `DropUnique` and
+`DropPrimary`. SQLite cannot modify a column, drop a unique constraint
+or drop a primary key; those return `schema.ErrUnsupportedOperation`
+rather than doing nothing.
 
 ## Seeders & factories
 
@@ -210,6 +357,26 @@ users, _ := database.Query[User]().With("Posts.Tags").Get()
 user, _ := database.Find[User](1)
 database.Load(user, "Posts", "Phone")
 ```
+
+### Nullable foreign keys
+
+An optional relation keeps its key in a pointer or a `sql.Null*` field,
+with a nullable column (`table.ForeignID("team_id").Nullable()`):
+
+```go
+type Task struct {
+    database.Model
+    AssigneeID *int64 `db:"assignee_id"` // or sql.NullInt64
+    Assignee   *User  `rel:"belongsTo,fk:assignee_id"`
+}
+```
+
+Eager loading compares the value a key holds, not the field itself, so
+a `*int64` or `sql.NullInt64` key matches the `int64` id it refers to
+the same way an `int64` key would, in every relation kind. A NULL key
+loads nothing: `task.Assignee` stays nil. It is also set back to nil
+when a reload finds no match, so an earlier load never leaves a stale
+value behind.
 
 ## Soft Deletes
 
@@ -328,7 +495,7 @@ become SQL. An expression is explicit:
 builder.Select("customer_id").SelectRaw("SUM(total) AS revenue")
 ```
 
-`SelectRaw`, `WhereRaw`, `HavingRaw` and `OrderByRaw` take SQL, not data.
+`SelectRaw`, `WhereRaw`, `GroupByRaw`, `HavingRaw`, `OrHavingRaw` and `OrderByRaw` take SQL, not data.
 Never build one from client input; pass values through `Where`, which
 binds them.
 
@@ -358,6 +525,16 @@ rescan of skipped rows, stable under concurrent inserts:
 page, _ := database.Query[User]().Where("active", true).CursorPaginate(25, cursor)
 // page.Data, page.NextCursor ("" on the last page)
 ```
+
+Pages run in the order of a unique column, `id` unless you name
+another: `CursorPaginate(25, cursor, "created_at")`. A time column's
+cursor is bound as a `time.Time`, so the driver formats it the way it
+stores the column - on SQLite, text compared as text.
+
+The cursor comes from the client, so it can be tampered with or cut
+short. One that does not decode is a `query.ErrMalformedCursor`
+(check it with `errors.Is`). Returned from a handler as it is, it is
+answered with **400 Bad Request**, not a 500.
 
 ## Chunking Large Tables
 

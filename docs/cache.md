@@ -13,6 +13,15 @@ stores:
     path: storage/cache
 ```
 
+With no `config/cache.yaml` the default store is `memory`. A store whose
+`driver:` is not `memory`, `file` or `redis`, and a `default:` naming a
+store that is not configured, stop the boot with the value and the valid
+ones (`memory` needs no entry of its own). The check runs once every
+provider has booted, so a store an application provider registers with
+`manager.Register(name, store)` counts, whatever its entry's `driver:`
+says. Nothing is connected to boot: a redis store that is down still
+fails on first use.
+
 ## Usage
 
 ```go
@@ -96,16 +105,35 @@ wedge them, and only the owner can release.
 ## Rate Limiting
 
 `middleware.Throttle` persists counters in a cache store, so limits
-survive restarts and are shared across instances on Redis:
+survive restarts and are shared across instances on Redis. Leave `Store`
+out to count in the application's default store (`cache.default`):
 
 ```go
 kernel.Use(middleware.Throttle(middleware.ThrottleConfig{
-    Store:       store,
     Name:        "api",
     MaxRequests: 60,
     Window:      time.Minute,
 }))
+
+// Or a named store:
+middleware.Throttle(middleware.ThrottleConfig{Store: cache.Store("redis"), Name: "api"})
 ```
 
 Responses carry `X-RateLimit-Limit`/`X-RateLimit-Remaining`; rejected
 requests get 429 with `Retry-After`.
+
+### When the store fails
+
+By default the limiter **fails open**: if the store cannot count a
+request (Redis is down, say), the request goes through unlimited and an
+error is logged (`Throttle let a request through unlimited: its store
+failed`), so a cache outage does not take the site down with it. Set
+`FailClosed: true` where an unlimited request costs more than a refused
+one - a login or a password reset - and the store's error is returned
+instead (a 500):
+
+```go
+r.Post("/login", auth.Login, middleware.Throttle(middleware.ThrottleConfig{
+    Name: "login", MaxRequests: 5, Window: time.Minute, FailClosed: true,
+}))
+```

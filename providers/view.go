@@ -1,6 +1,8 @@
 package providers
 
 import (
+	"fmt"
+
 	"github.com/genesysflow/go-genesys/container"
 	"github.com/genesysflow/go-genesys/contracts"
 	facadeview "github.com/genesysflow/go-genesys/facades/view"
@@ -82,13 +84,16 @@ func wireViewHelpers(app contracts.Application, manager *view.Manager) {
 	})
 
 	// A name no route carries, or a parameter left out, fails the render
-	// rather than printing a dead link. Without a router - a mail view
-	// rendered by a queue worker - there is nothing to ask, and the link
-	// is left empty as before.
+	// rather than printing a dead link. So does a render with no router
+	// bound at all: an empty href is the same dead link, only quieter.
+	// `serve`, `route:list` and testutil/apptest bind one, and so does
+	// genesys.Configure for the commands that run application code; a
+	// command wired otherwise that renders links without serving them
+	// calls providers.HTTPKernel(app) once the application has booted.
 	manager.SetRouteResolver(func(name string, params ...map[string]any) (string, error) {
 		router, err := container.Resolve[*http.Router](app, "router")
-		if err != nil {
-			return "", nil
+		if err != nil || router == nil {
+			return "", fmt.Errorf("route %q: no router is bound, so there is no route table to resolve it against - serve, route:list and testutil/apptest bind one; elsewhere, call providers.HTTPKernel(app) once the application has booted", name)
 		}
 		return router.URLFor(name, params...)
 	})

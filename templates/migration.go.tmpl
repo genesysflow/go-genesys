@@ -9,44 +9,48 @@ type {{.Name}} struct{}
 func (m *{{.Name}}) Name() string {
 	return "{{.Timestamp}}_{{.LowerName}}"
 }
-
-// Up runs the migration.
+{{if .Create}}
+// Up creates the {{.Create}} table.
 func (m *{{.Name}}) Up(builder *schema.Builder) error {
-	return builder.Create("{{.LowerName}}", func(table *schema.Blueprint) {
+	return builder.Create("{{.Create}}", func(table *schema.Blueprint) {
 		table.ID()
+		// table.String("name", 255)
+		// table.ForeignID("user_id")
+		// table.Foreign("user_id").On("users").CascadeOnDelete()
 		table.Timestamps()
 	})
-	
-	// Example: Modify an existing table
-	// return builder.Table("{{.LowerName}}", func(table *schema.Blueprint) {
-	// 	// Add new columns
-	// 	table.AddString("email", 255).Nullable().Unique()
-	// 	table.AddBoolean("active").Default(true)
-	// 	table.AddTimestamp("last_login_at").Nullable()
-	// 	
-	// 	// Drop columns
-	// 	table.DropColumn("old_column")
-	// 	
-	// 	// Rename column
-	// 	table.RenameColumn("old_name", "new_name")
-	// 	
-	// 	// Modify column (requires full redefinition)
-	// 	table.ModifyColumn("status").String(50).Default("active")
-	// 	
-	// 	// Drop indexes
-	// 	table.DropIndex("column_name")
-	// 	table.DropUnique("column_name")
-	// })
 }
 
-
-// Down reverses the migration.
+// Down drops the {{.Create}} table.
 func (m *{{.Name}}) Down(builder *schema.Builder) error {
-	return builder.Drop("{{.LowerName}}")
-	
-	// Example: Reverse table modifications
-	// return builder.Table("{{.LowerName}}", func(table *schema.Blueprint) {
-	// 	table.DropColumn("email", "active", "last_login_at")
-	// 	table.RenameColumn("new_name", "old_name")
-	// })
+	return builder.DropIfExists("{{.Create}}")
 }
+{{else if .Table}}
+// Up changes the {{.Table}} table.
+func (m *{{.Name}}) Up(builder *schema.Builder) error {
+	return builder.Table("{{.Table}}", func(table *schema.Blueprint) {
+		// table.AddString("role", 50).Default("member")
+		// table.RenameColumn("old_name", "new_name")
+	})
+}
+
+// Down reverses Up.
+func (m *{{.Name}}) Down(builder *schema.Builder) error {
+	return builder.Table("{{.Table}}", func(table *schema.Blueprint) {
+		// table.DropColumn("role")
+		// table.RenameColumn("new_name", "old_name")
+	})
+}
+{{else}}
+// Up runs the migration.
+func (m *{{.Name}}) Up(builder *schema.Builder) error {
+	// return builder.Create("posts", func(table *schema.Blueprint) { ... })
+	// return builder.Table("posts", func(table *schema.Blueprint) { ... })
+	return nil
+}
+
+// Down reverses Up.
+func (m *{{.Name}}) Down(builder *schema.Builder) error {
+	return nil
+}
+{{end}}

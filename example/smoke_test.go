@@ -20,42 +20,31 @@ import (
 
 // TestExampleAppBoots is the wiring smoke test: it boots the real
 // example application - every provider, config files, routes - builds
-// the HTTP kernel the way `serve` does, and hits live endpoints. A
-// provider registration or route wiring regression fails here even
-// when every unit test passes.
+// the HTTP kernel with providers.HTTPKernel, the one way `serve` builds
+// it, and hits live endpoints. A provider registration or route wiring
+// regression fails here even when every unit test passes.
 func TestExampleAppBoots(t *testing.T) {
 	app := bootstrap.App()
 
-	routesCallback, err := container.Resolve[func(*genhttp.Router)](app)
-	if err != nil {
-		t.Fatalf("routes callback not registered: %v", err)
-	}
-	globalMiddleware, err := container.Resolve[[]genhttp.MiddlewareFunc](app)
-	if err != nil {
-		t.Fatalf("global middleware not registered: %v", err)
-	}
 	kernelConfig, err := container.Resolve[*genhttp.KernelConfig](app)
 	if err != nil {
 		t.Fatalf("kernel config not registered: %v", err)
 	}
 	kernelConfig.DisableStartupMessage = true
 
-	routeProvider := &providers.RouteServiceProvider{
-		Routes:       routesCallback,
-		Middleware:   globalMiddleware,
-		KernelConfig: kernelConfig,
-	}
-	if err := app.Register(routeProvider); err != nil {
-		t.Fatalf("failed to register route provider: %v", err)
-	}
-	if err := app.Boot(); err != nil {
-		t.Fatalf("application failed to boot: %v", err)
+	kernel, err := providers.HTTPKernel(app)
+	if err != nil {
+		t.Fatalf("the application failed to boot its routes: %v", err)
 	}
 	t.Cleanup(func() { app.Terminate() })
 
-	kernel := routeProvider.Kernel()
-	if kernel == nil {
-		t.Fatal("route provider produced no HTTP kernel")
+	// Bound as `serve` binds them: what {{route}}, the route facade and a
+	// route file resolving the kernel read.
+	if _, err := container.Resolve[*genhttp.Router](app, "router"); err != nil {
+		t.Fatalf("the router is not bound: %v", err)
+	}
+	if bound, err := container.Resolve[*genhttp.Kernel](app); err != nil || bound != kernel {
+		t.Fatalf("the HTTP kernel is not bound: %v", err)
 	}
 
 	get := func(path string) (int, map[string]any) {

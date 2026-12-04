@@ -4,9 +4,10 @@ import (
 	"context"
 	"fmt"
 	"os/signal"
+	"strings"
 	"syscall"
-	"time"
 
+	"github.com/genesysflow/go-genesys/clock"
 	"github.com/genesysflow/go-genesys/container"
 	"github.com/genesysflow/go-genesys/contracts"
 	"github.com/genesysflow/go-genesys/schedule"
@@ -36,17 +37,22 @@ func ScheduleRunCommand(app contracts.Application) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// A task that can never be due is not "not due".
+			if err := scheduler.Err(); err != nil {
+				return err
+			}
 
-			results := scheduler.RunDue(time.Now())
+			out := cmd.OutOrStdout()
+			results := scheduler.RunDue(clock.Now())
 			if len(results) == 0 {
-				fmt.Println("No scheduled tasks are due.")
+				fmt.Fprintln(out, "No scheduled tasks are due.")
 				return nil
 			}
 			for label, err := range results {
 				if err != nil {
-					fmt.Printf("FAIL %s: %v\n", label, err)
+					fmt.Fprintf(out, "FAIL %s: %v\n", label, err)
 				} else {
-					fmt.Printf("OK   %s\n", label)
+					fmt.Fprintf(out, "OK   %s\n", label)
 				}
 			}
 			return nil
@@ -64,6 +70,9 @@ func ScheduleWorkCommand(app contracts.Application) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			scheduler, err := resolveSchedule(app)
 			if err != nil {
+				return err
+			}
+			if err := scheduler.Err(); err != nil {
 				return err
 			}
 
@@ -98,9 +107,10 @@ func ScheduleListCommand(app contracts.Application) *cobra.Command {
 				return err
 			}
 
+			out := cmd.OutOrStdout()
 			events := scheduler.Events()
 			if len(events) == 0 {
-				fmt.Println("No scheduled tasks defined.")
+				fmt.Fprintln(out, "No scheduled tasks defined.")
 				return nil
 			}
 			for _, event := range events {
@@ -108,9 +118,31 @@ func ScheduleListCommand(app contracts.Application) *cobra.Command {
 				if description == "" {
 					description = "(no description)"
 				}
-				fmt.Printf("%-20s %s\n", event.Expression(), description)
+				fmt.Fprintf(out, "%-20s %s\n", event.Expression(), description)
+				if err := event.Err(); err != nil {
+					// Every problem, not only the first: errors.Join puts
+					// one per line.
+					for _, line := range strings.Split(err.Error(), "\n") {
+						fmt.Fprintf(out, "%-20s   INVALID: %s\n", "", line)
+					}
+				}
 			}
 			return nil
 		},
 	}
+}
+
+// scheduleTaskNotFound is schedule:test's answer to a name no task has:
+// the names it does know, so a typo is one look away from fixed.
+func scheduleTaskNotFound(scheduler *schedule.Schedule, wanted string) error {
+	var known []string
+	for _, event := range scheduler.Events() {
+		if description := event.GetDescription(); description != "" {
+			known = append(known, fmt.Sprintf("%q", description))
+		}
+	}
+	if len(known) == 0 {
+		return fmt.Errorf("schedule:test: no scheduled task described as %q; no task has a description - give one with .Description(...)", wanted)
+	}
+	return fmt.Errorf("schedule:test: no scheduled task described as %q; the scheduled tasks are %s", wanted, strings.Join(known, ", "))
 }

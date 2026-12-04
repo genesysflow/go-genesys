@@ -2,6 +2,8 @@ package commands
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 
 	"github.com/genesysflow/go-genesys/container"
 	"github.com/genesysflow/go-genesys/contracts"
@@ -51,9 +53,7 @@ func MigrateCommand(app contracts.Application) *cobra.Command {
 						} else {
 							// Default driver from connection
 							dumper := schema.NewDumper(conn.DB(), conn.Driver())
-							// Default path
-							path := "database/schema/schema.sql"
-							if err := dumper.Dump(path); err != nil {
+							if err := dumpSchema(app, dumper); err != nil {
 								fmt.Printf("Warning: failed to dump schema: %v\n", err)
 							} else {
 								fmt.Println("Schema dumped successfully.")
@@ -70,6 +70,18 @@ func MigrateCommand(app contracts.Application) *cobra.Command {
 	cmd.Flags().Bool("dump-schema", true, "Dump schema after successful migration")
 
 	return cmd
+}
+
+// dumpSchema writes database/schema/schema.sql under the application
+// root, creating the directory first: a project without one - every
+// project `genesys new` made before it shipped the directory - would
+// otherwise warn on every migrate.
+func dumpSchema(app contracts.Application, dumper *schema.Dumper) error {
+	path := filepath.Join(app.BasePath(), "database", "schema", "schema.sql")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return dumper.Dump(path)
 }
 
 // MigrateRollbackCommand creates the migrate:rollback command.
@@ -112,8 +124,7 @@ func MigrateRollbackCommand(app contracts.Application) *cobra.Command {
 						} else {
 							// Default driver from connection
 							dumper := schema.NewDumper(conn.DB(), conn.Driver())
-							path := "database/schema/schema.sql"
-							if err := dumper.Dump(path); err != nil {
+							if err := dumpSchema(app, dumper); err != nil {
 								fmt.Printf("Warning: failed to dump schema: %v\n", err)
 							} else {
 								fmt.Println("Schema dumped successfully.")

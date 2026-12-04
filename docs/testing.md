@@ -47,10 +47,77 @@ accident:
 tc := http.NewTestCase(t, kernel).WithHeader("Accept", "text/html")
 ```
 
+A failed `AssertStatus` or `AssertSee` prints the body: the whole of it
+up to 4 KB, and for a longer HTML page its `<main>` (or `<body>`), so the
+failure shows the page's content rather than its stylesheets.
+
+### Booting the application: `testutil/apptest`
+
 The most useful HTTP test boots the real application - every provider,
 the real routes, the real middleware - against a throwaway database,
 rather than assembling a kernel of its own. A test that wires the
 application up itself can pass on wiring the application does not have.
+`apptest.Boot` does that, building the kernel with the same function
+`serve` and `route:list` use (`providers.HTTPKernel`):
+
+```go
+import "github.com/genesysflow/go-genesys/testutil/apptest"
+
+func TestDrafts(t *testing.T) {
+    app := apptest.Boot(t, bootstrap.App)
+
+    app.Browser().Get("/drafts").AssertRedirect("/login")
+    app.HTTP().Get("/api/posts").AssertOK()
+}
+```
+
+What `Boot` does:
+
+- Finds the application root - the nearest directory above the test's
+  working directory holding a `go.mod` - and passes it to `create`.
+- Sets, for the test only, `APP_ENV=testing`, `LOG_LEVEL=error` (no
+  request log in the test output), `SESSION_DRIVER=memory`, a fixed
+  `APP_KEY`, and `DB_CONNECTION=sqlite` with `DB_DATABASE` naming a private
+  in-memory database. `apptest.WithEnv(key, value)` overrides any of them;
+  they are set before the application is created, so `.env` cannot.
+- Boots the application and runs its migrations
+  (`apptest.WithoutMigrations()` skips them). If the configured database
+  is not the private one - a `config/database.yaml` that does not read
+  `DB_CONNECTION` and `DB_DATABASE` - the test fails rather than run
+  against your development database.
+- Points the default mailer, the mail facade and the notification mailer
+  at `app.Mail` (an `*mail.ArrayMailer`), and makes `app.Queue` (an
+  `*queue.MemoryQueue`) the default queue connection:
+  `queue.NewWorker(app.Queue).Drain()` runs what was queued.
+- Builds the HTTP kernel exactly as `serve` does: the `"router"` behind
+  `{{route}}`, the `route` facade and `*http.Kernel` are bound, and a route
+  file that fails - a template naming a route that does not exist, a
+  panic - fails the test.
+- Lowers the bcrypt cost to its minimum, once per test binary.
+
+`app.HTTP()` is a fresh client that asks for JSON. `app.Browser()` is a
+fresh client that asks for HTML and submits forms the way a browser does:
+with the CSRF token the last page it fetched set, and that page as the
+`Referer`. Fetch the page holding the form first, as a reader would:
+
+```go
+browser := app.Browser()
+browser.Get("/posts/new").AssertOK()
+browser.PostForm("/posts", map[string]string{"title": "Hello"}).AssertRedirect()
+
+browser.WithoutCSRF().PostForm("/posts", nil).AssertForbidden()
+```
+
+`Boot` uses `t.Setenv`, so a test calling it cannot be parallel. An
+application that shares its `go.mod` with others (a monorepo, the
+framework's own `example/`) passes its root itself:
+
+```go
+app := apptest.Boot(t, func(...string) *foundation.Application {
+    return bootstrap.App(root)
+})
+```
+
 `example/tests/harness_test.go` is a worked example.
 
 ## Queue fakes
@@ -117,12 +184,32 @@ users, _ := userFactory.Create(50)
 
 ## Authenticating a test
 
-```go
-tc := http.NewTestCase(t, kernel)
+`ActingAs` authenticates a test case's requests as a user without driving
+the login form. It goes through the guards: the session guard, the token
+guards and the personal access token guard all report the user, so a route
+behind `auth.Authenticated()` lets the request in, and `ctx.User()` is the
+user in the handler.
 
-tc.ActingAs(&models.User{ID: 1}).Get("/dashboard").AssertOK()
+```go
+user, _ := factories.Users.CreateOne()
+
+tc := app.Browser()
+tc.ActingAs(user).Get("/dashboard").AssertOK()
 tc.ActingAsGuest().Get("/dashboard").AssertRedirect("/login")
 ```
+
+Under a personal access token guard, `ActingAs` holds a token with every
+ability; `ActingAsToken` holds one with exactly the abilities given, so
+`auth.RequireAbility` can be tested:
+
+```go
+app.HTTP().ActingAsToken(user, "posts:read").Delete("/api/posts/1").AssertForbidden()
+```
+
+Only the test case that called `ActingAs` is authenticated - another client
+on the same kernel stays a guest - and nothing outside a test can claim
+the user: the mark lives where only the test case can put it.
+`http.ActingUser(ctx)` reads it, for a custom guard that should honour it.
 
 ## Sessions across requests
 

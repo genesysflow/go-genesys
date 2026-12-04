@@ -44,7 +44,9 @@ func typeKey(notification Notification) string {
 }
 
 // SetDefault installs the manager workers use to deliver queued
-// notifications. The NotificationServiceProvider calls this.
+// notifications. The NotificationServiceProvider calls this. To record
+// rather than deliver in a test, fake the manager itself (Manager.Fake,
+// or notify.Fake): a worker delivering through it then records too.
 func SetDefault(m *Manager) {
 	defaultMu.Lock()
 	defer defaultMu.Unlock()
@@ -86,7 +88,19 @@ type queuedNotificationJob struct {
 	// so numeric ids survive the JSON round-trip exactly (float64 would
 	// render 1000000 as "1e+06").
 	Route string `json:"route"`
+	// RouteType is the notifiable's type, for the database channel's
+	// notifiable_type; empty in payloads queued before it existed.
+	RouteType string `json:"route_type,omitempty"`
 }
+
+// typedRoute is an on-demand notifiable that keeps the type of the
+// notifiable a queued notification was routed from.
+type typedRoute struct {
+	route
+	typ string
+}
+
+func (r *typedRoute) NotifiableType() string { return r.typ }
 
 // JobName gives the wrapper a stable registered name.
 func (j *queuedNotificationJob) JobName() string { return "genesys.notification" }
@@ -110,7 +124,14 @@ func (j *queuedNotificationJob) Handle() error {
 		return fmt.Errorf("notifications: corrupt queued payload: %w", err)
 	}
 
-	if err := manager.sendOn(j.Channel, Route(j.Channel, j.Route), notification); err != nil {
+	var notifiable Notifiable = Route(j.Channel, j.Route)
+	if j.RouteType != "" {
+		notifiable = &typedRoute{route: route{channel: j.Channel, address: j.Route}, typ: j.RouteType}
+	}
+	if fake := manager.faked(); fake != nil {
+		return fake.Send(notifiable, notification)
+	}
+	if err := manager.sendOn(j.Channel, notifiable, notification); err != nil {
 		return fmt.Errorf("notifications: channel %s: %w", j.Channel, err)
 	}
 	return nil
@@ -120,6 +141,11 @@ func (j *queuedNotificationJob) Handle() error {
 // delivering inline. Channel routes are resolved now; delivery happens
 // on a worker.
 func (m *Manager) SendQueued(q queue.Queue, notifiable Notifiable, notification Notification) error {
+	if fake := m.faked(); fake != nil {
+		// Recorded as sent, as Laravel's fake does: what a test asserts is
+		// that the notification went out, not which process sent it.
+		return fake.Send(notifiable, notification)
+	}
 	key := typeKey(notification)
 	queuedMu.RLock()
 	_, registered := queuedFactory[key]
@@ -132,6 +158,7 @@ func (m *Manager) SendQueued(q queue.Queue, notifiable Notifiable, notification 
 	if err != nil {
 		return err
 	}
+	typ := notifiableType(notifiable)
 	for _, channel := range notification.Via(notifiable) {
 		address := notifiable.RouteNotificationFor(channel)
 		if address == nil {
@@ -142,6 +169,7 @@ func (m *Manager) SendQueued(q queue.Queue, notifiable Notifiable, notification 
 			Data:         data,
 			Channel:      channel,
 			Route:        fmt.Sprint(address),
+			RouteType:    typ,
 		}); err != nil {
 			return err
 		}

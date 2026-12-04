@@ -26,13 +26,24 @@ type TestCase struct {
 	kernel  *Kernel
 	headers map[string]string
 
-	// user is injected into every request by ActingAs.
-	user     any
-	injected bool
+	// user is who every request is authenticated as, by ActingAs;
+	// abilities are those of the token it acts with (nil: every ability).
+	// actor is the nonce the kernel knows this test case by.
+	user      any
+	abilities []string
+	actor     string
+	injected  bool
 
 	// cookies is the jar carried between requests, so a session survives
 	// a redirect the way a browser's would.
 	cookies map[string]string
+
+	// csrfCookie and csrfField are set by WithCSRF: the cookie the token
+	// arrives in, and the form field a submission echoes it in. page is
+	// the last page fetched, the Referer a form posted from it carries.
+	csrfCookie string
+	csrfField  string
+	page       string
 }
 
 // NewTestCase creates a test case bound to a kernel.
@@ -63,6 +74,10 @@ func (tc *TestCase) Do(request *TestRequest) *TestResponse {
 			request.WithCookie(name, value)
 		}
 	}
+	if tc.user != nil && tc.actor != "" {
+		request.headers[testActorHeader] = tc.actor
+	}
+	tc.prepareBrowserRequest(request)
 
 	resp, err := tc.kernel.Fiber().Test(request.toHTTPRequest(), fiber.TestConfig{Timeout: 0})
 	if err != nil {
@@ -72,6 +87,9 @@ func (tc *TestCase) Do(request *TestRequest) *TestResponse {
 	}
 
 	tc.rememberCookies(resp)
+	if request.method == "GET" && resp.StatusCode == 200 {
+		tc.page = request.path
+	}
 
 	response := newTestResponse(resp)
 	response.t = tc.t
@@ -136,7 +154,7 @@ func (r *TestResponse) AssertStatus(expected int) *TestResponse {
 		return r.fail("http test: no response (the request itself failed)")
 	}
 	if r.resp.StatusCode != expected {
-		return r.fail("expected status %d, got %d (body: %.200s)", expected, r.resp.StatusCode, r.body)
+		return r.fail("expected status %d, got %d\n%s", expected, r.resp.StatusCode, bodyExcerpt(r.body))
 	}
 	return r
 }
@@ -192,7 +210,7 @@ func (r *TestResponse) AssertHeader(key, expected string) *TestResponse {
 // AssertSee asserts the body contains the given text.
 func (r *TestResponse) AssertSee(text string) *TestResponse {
 	if !strings.Contains(string(r.body), text) {
-		return r.fail("expected body to contain %q (body: %.200s)", text, r.body)
+		return r.fail("expected body to contain %q\n%s", text, bodyExcerpt(r.body))
 	}
 	return r
 }
@@ -200,7 +218,7 @@ func (r *TestResponse) AssertSee(text string) *TestResponse {
 // AssertDontSee asserts the body does not contain the given text.
 func (r *TestResponse) AssertDontSee(text string) *TestResponse {
 	if strings.Contains(string(r.body), text) {
-		return r.fail("expected body not to contain %q", text)
+		return r.fail("expected body not to contain %q\n%s", text, bodyExcerpt(r.body))
 	}
 	return r
 }
@@ -210,12 +228,12 @@ func (r *TestResponse) AssertDontSee(text string) *TestResponse {
 func (r *TestResponse) AssertJson(subset map[string]any) *TestResponse {
 	var decoded map[string]any
 	if err := json.Unmarshal(r.body, &decoded); err != nil {
-		return r.fail("response is not JSON: %v (body: %.200s)", err, r.body)
+		return r.fail("response is not JSON: %v\n%s", err, bodyExcerpt(r.body))
 	}
 	for key, expected := range subset {
 		got, exists := decoded[key]
 		if !exists {
-			r.fail("expected JSON key %q (body: %.200s)", key, r.body)
+			r.fail("expected JSON key %q\n%s", key, bodyExcerpt(r.body))
 			continue
 		}
 		if !jsonEqual(expected, got) {
@@ -230,7 +248,7 @@ func (r *TestResponse) AssertJson(subset map[string]any) *TestResponse {
 func (r *TestResponse) AssertJsonPath(path string, expected any) *TestResponse {
 	got, err := r.jsonPath(path)
 	if err != nil {
-		return r.fail("%v (body: %.200s)", err, r.body)
+		return r.fail("%v\n%s", err, bodyExcerpt(r.body))
 	}
 	if !jsonEqual(expected, got) {
 		return r.fail("expected JSON path %q to be %v, got %v", path, expected, got)
@@ -261,7 +279,7 @@ func (r *TestResponse) AssertValidationError(field string) *TestResponse {
 	r.AssertStatus(422)
 	got, err := r.jsonPath("errors." + field)
 	if err != nil || got == nil {
-		return r.fail("expected a validation error for %q (body: %.200s)", field, r.body)
+		return r.fail("expected a validation error for %q\n%s", field, bodyExcerpt(r.body))
 	}
 	return r
 }
@@ -308,4 +326,54 @@ func jsonEqual(expected, got any) bool {
 	json.Unmarshal(expectedJSON, &e)
 	json.Unmarshal(gotJSON, &g)
 	return reflect.DeepEqual(e, g)
+}
+
+// excerptLimit caps how much of a body a failed assertion prints: enough
+// for a whole page's content, not so much a JSON dump buries the failure.
+const excerptLimit = 4096
+
+// bodyExcerpt is the part of a response body worth showing when an
+// assertion about it fails. A body that fits is shown whole. An HTML page
+// that does not is narrowed to its <main>, or failing that its <body> -
+// the head is stylesheets and meta tags, never what a test was looking
+// for - and whatever is still too long is cut at the limit, saying so.
+func bodyExcerpt(body []byte) string {
+	text := string(body)
+	label := "body"
+	if len(text) > excerptLimit {
+		for _, tag := range []string{"main", "body"} {
+			if inner, ok := htmlElement(text, tag); ok {
+				text, label = inner, "<"+tag+">"
+				break
+			}
+		}
+	}
+	if len(text) > excerptLimit {
+		return fmt.Sprintf("%s (first %d of %d bytes):\n%s\n...", label, excerptLimit, len(text), text[:excerptLimit])
+	}
+	return fmt.Sprintf("%s:\n%s", label, text)
+}
+
+// htmlElement returns the first <tag ...>...</tag> element in a page,
+// tags included, matching the tag name case-insensitively.
+func htmlElement(page, tag string) (string, bool) {
+	lower := strings.ToLower(page)
+	start := -1
+	for from := 0; ; {
+		i := strings.Index(lower[from:], "<"+tag)
+		if i < 0 {
+			return "", false
+		}
+		i += from
+		if next := i + 1 + len(tag); next < len(lower) && (lower[next] == '>' || lower[next] == ' ' || lower[next] == '\t' || lower[next] == '\n' || lower[next] == '\r') {
+			start = i
+			break
+		}
+		from = i + 1
+	}
+	end := strings.LastIndex(lower, "</"+tag+">")
+	if end < start {
+		return "", false
+	}
+	return page[start : end+len("</"+tag+">")], true
 }

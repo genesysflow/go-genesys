@@ -1,0 +1,29 @@
+package models
+
+import "github.com/genesysflow/go-genesys/database"
+
+// User is an account that can sign in. The session guard finds it
+// through auth.NewORMUserProvider[models.User](), set up by WithAuth in
+// bootstrap/app.go. The remember-me token lives in the users table's
+// remember_token column, which the provider reads and writes itself.
+type User struct {
+	database.Model
+	Name     string `db:"name" json:"name"`
+	Email    string `db:"email" json:"email"`
+	Password string `db:"password" json:"-"`
+}
+
+// TableName returns the database table for the model.
+func (User) TableName() string {
+	return "users"
+}
+
+// GetAuthIdentifier satisfies auth.Authenticatable.
+func (u *User) GetAuthIdentifier() any { return u.ID }
+
+// GetAuthPassword satisfies auth.Authenticatable.
+func (u *User) GetAuthPassword() string { return u.Password }
+
+// Hidden keeps the password hash out of anything serialized from the
+// model.
+func (u *User) Hidden() []string { return []string{"password"} }

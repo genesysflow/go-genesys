@@ -1,18 +1,24 @@
 package resources
 
-// {{.Name}} shapes a model for a JSON response, so what a handler
-// returns is decided here rather than by the model's own json tags:
+import "{{.Module}}/app/models"
+
+// {{.Name}} shapes a models.{{.Model}} for a JSON response, so what a
+// handler returns is decided here rather than by the model's own json
+// tags:
 //
-//	return ctx.Resource(resources.New{{.Name}}(model))
+//	return ctx.Resource(resources.New{{.Name}}({{lowerFirst .Model}}))
 type {{.Name}} struct {
+{{- if .EmbedsModel}}
 	ID int64 `json:"id"`
+{{- end}}
+	// Add a field for every one the response should carry - and only those.
 }
 
-// model is a placeholder: point the resource at your own model type.
-type model struct{ ID int64 }
-
-// New{{.Name}} maps the model onto the resource. Add a field here for
-// every one the response should carry - and only those.
-func New{{.Name}}(m *model) {{.Name}} {
-	return {{.Name}}{ID: m.ID}
+// New{{.Name}} maps the model onto the resource.
+func New{{.Name}}({{lowerFirst .Model}} *models.{{.Model}}) {{.Name}} {
+	return {{.Name}}{
+{{- if .EmbedsModel}}
+		ID: {{lowerFirst .Model}}.ID,
+{{- end}}
+	}
 }

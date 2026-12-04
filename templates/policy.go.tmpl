@@ -1,56 +1,87 @@
 package policies
 
 import (
+{{- if .Model}}
+	"{{.Module}}/app/models"
+{{end}}
 	"github.com/genesysflow/go-genesys/auth"
 )
-
-// {{.Name}} authorizes actions on its model. Each method is an ability:
-// Update answers "update", ViewAny answers "view-any".
+{{if .Model}}
+// {{.Name}} authorizes actions on models.{{.Model}}. Each method is an
+// ability, named on a route or in a handler by method expression, so a
+// misspelt one is a compile error:
 //
-// Register it once at boot, then ask the gate:
+//	auth.Authorize((*policies.{{.Name}}).Update, "{{lowerFirst .Model}}")    // on a route
+//	auth.Allows(ctx, (*policies.{{.Name}}).Update, {{lowerFirst .Model}})    // in a handler
 //
-//	auth.RegisterPolicy[models.Model](gate, &policies.{{.Name}}{})
-//	ctx.Authorize("update", model)
+// Register it once at boot, where the gate is resolved:
+//
+//	auth.RegisterPolicy[models.{{.Model}}](gate, &policies.{{.Name}}{})
 type {{.Name}} struct{}
 
-// model is a placeholder: point the policy at your own model type.
-type model struct{ OwnerID int64 }
-
-// ViewAny answers "view-any", which has no instance to act on.
+// ViewAny decides who may list {{.Model}}s; it has no instance to act on.
 func (p *{{.Name}}) ViewAny(user auth.Authenticatable) bool {
 	return user != nil
 }
 
-// View answers "view".
-func (p *{{.Name}}) View(user auth.Authenticatable, m *model) bool {
+// View decides who may see a {{.Model}}.
+func (p *{{.Name}}) View(user auth.Authenticatable, {{lowerFirst .Model}} *models.{{.Model}}) bool {
 	return user != nil
 }
 
-// Create answers "create".
+// Create decides who may create a {{.Model}}.
 func (p *{{.Name}}) Create(user auth.Authenticatable) bool {
 	return user != nil
 }
 
-// Update answers "update".
-func (p *{{.Name}}) Update(user auth.Authenticatable, m *model) bool {
-	return owns(user, m)
+// Update decides who may change a {{.Model}}.
+func (p *{{.Name}}) Update(user auth.Authenticatable, {{lowerFirst .Model}} *models.{{.Model}}) bool {
+{{- if .Owner}}
+	return p.owns(user, {{lowerFirst .Model}})
+{{- else}}
+	// Nobody, until you say who: compare the user with the model's owner.
+	return false
+{{- end}}
 }
 
-// Delete answers "delete".
-func (p *{{.Name}}) Delete(user auth.Authenticatable, m *model) bool {
-	return owns(user, m)
+// Delete decides who may delete a {{.Model}}.
+func (p *{{.Name}}) Delete(user auth.Authenticatable, {{lowerFirst .Model}} *models.{{.Model}}) bool {
+{{- if .Owner}}
+	return p.owns(user, {{lowerFirst .Model}})
+{{- else}}
+	return false
+{{- end}}
 }
-
-// owns reports whether the user owns the model.
+{{if .Owner}}
+// owns reports whether the user is the {{.Model}}'s {{.Owner}}.
 //
-// The identifier is asserted rather than compared directly: an
-// identifier is an any, and `m.OwnerID == user.GetAuthIdentifier()`
-// compiles happily while being false forever if the two hold different
-// numeric types - a policy that denies everything with no error to find.
-func owns(user auth.Authenticatable, m *model) bool {
+// The identifier is asserted rather than compared directly: it is an
+// any, and comparing an int64 with it compiles but is false forever if
+// the two hold different numeric types - a policy that denies everything
+// with no error to find.
+func (p *{{.Name}}) owns(user auth.Authenticatable, {{lowerFirst .Model}} *models.{{.Model}}) bool {
 	if user == nil {
 		return false
 	}
 	id, ok := user.GetAuthIdentifier().(int64)
-	return ok && m.OwnerID == id
+	return ok && {{lowerFirst .Model}}.{{.Owner}} == id
 }
+{{end}}
+{{- else}}
+// {{.Name}} authorizes actions. It has no model yet, so it holds only the
+// abilities that act on no instance; generate it with --model to have
+// View, Update and Delete take the model they decide about:
+//
+//	make:policy {{.Name}} --model=Post
+type {{.Name}} struct{}
+
+// ViewAny decides who may list them.
+func (p *{{.Name}}) ViewAny(user auth.Authenticatable) bool {
+	return user != nil
+}
+
+// Create decides who may create one.
+func (p *{{.Name}}) Create(user auth.Authenticatable) bool {
+	return user != nil
+}
+{{- end}}

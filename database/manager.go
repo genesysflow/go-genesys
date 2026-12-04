@@ -204,11 +204,6 @@ func (m *Manager) makeConnection(name string) (*Connection, error) {
 		return nil, err
 	}
 
-	// Enable foreign keys for SQLite
-	if config.Driver == "sqlite" && config.ForeignKeyConstraints {
-		_, _ = db.Exec("PRAGMA foreign_keys = ON")
-	}
-
 	conn := &Connection{
 		name:    name,
 		driver:  config.Driver,
@@ -444,7 +439,7 @@ func buildDSN(config ConnectionConfig) string {
 		)
 
 	case "sqlite", "sqlite3":
-		return config.Database
+		return sqliteDSN(config.Database, config.ForeignKeyConstraints)
 
 	case "mysql", "mariadb":
 		if config.Port == 0 {

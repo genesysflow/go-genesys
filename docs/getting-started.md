@@ -7,9 +7,25 @@ go install github.com/genesysflow/go-genesys/cmd/genesys@latest
 genesys new myapp
 cd myapp
 go mod tidy
-go run . key:generate
+go run . migrate
 go run . serve
 ```
+
+`genesys new` writes `.env` with a fresh `APP_KEY`, so the encrypter
+and CSRF protection are on from the first request (`genesys
+key:generate` replaces the key). From then on, generate code with
+the same binary, from anywhere inside the project:
+
+```bash
+genesys make:model Post -m      # model, descriptors and a create_posts_table migration
+genesys make:controller PostController -r
+genesys make:auth               # login, registration and password reset, wired in
+go run . migrate
+```
+
+`genesys make:*` does not compile the application, so it keeps working
+while the code does not build. See [Console](console.md#generators) for
+every generator.
 
 ## Configuring the application
 
@@ -60,11 +76,12 @@ func main() {
 | Method | Does |
 |---|---|
 | `WithProviders(...)` | Registers your providers after the framework's. A configured framework provider (`&providers.DatabaseServiceProvider{Config: cfg}`) replaces its default. |
-| `WithAuth(users)` | Turns on the `web` session guard (and the `api` token guard) over your user model. |
+| `WithAuth(users)` | Turns on the `web` session guard (and the `api` token guard, and the `sanctum` personal access token guard once there is a database) over your user model. The names are `auth.GuardWeb`, `auth.GuardAPI`, `auth.GuardSanctum`. |
+| `WithPolicies(...)` | Binds each policy to its model: `auth.PolicyFor[models.Post](&policies.PostPolicy{})`. A policy bound to the wrong model stops the boot. |
 | `WithRouting(fn)` | `Web` routes run the web middleware group; `API` routes run the api group under `/api` (`APIPrefix` moves it); `Health` adds Laravel's `/up`; `Then` gets the bare router. |
 | `WithMiddleware(fn)` | `Append`/`Prepend`/`Use` shape the global stack; `Web`/`API` add to the groups; `ValidateCSRFTokens` protects forms; `CORS(config)` replaces the api group's cross-origin policy (any origin, no credentials, by default) and `WithoutCORS()` removes it; `PreRouting` runs before the router matches (`middleware.MethodOverride()`). |
 | `WithServer(fn)` | HTTP server settings, starting from `http.DefaultKernelConfig()`. |
-| `WithSchedule`, `WithSeeders`, `WithMigrations`, `BeforeMigrations` | What `schedule:*`, `db:seed` and `migrate` run. `make:migration` adds to the `WithMigrations` list for you. |
+| `WithSchedule`, `WithSeeders`, `WithMigrations`, `BeforeMigrations` | What `schedule:*`, `db:seed` and `migrate` run. `make:migration` adds to the `WithMigrations` list for you. A scheduled task that could never run (an invalid cron, time or timezone) stops the boot; tasks reach the application through `s.App()`. |
 | `WithCommands(...)`, `WithCobra(fn)` | Your console commands: `cli.Command` values, or raw Cobra commands. |
 | `WithName(name, short, long)` | The CLI's name and `--help` text; the name defaults to the directory's. |
 | `Booted(fn)` | Runs once every provider has booted. |
@@ -139,14 +156,19 @@ myapp/
 │   ├── events/ listeners/ policies/ requests/
 │   └── providers/
 ├── bootstrap/app.go        # application wiring
-├── config/                 # YAML config with ${ENV:-default} interpolation
+├── config/                 # YAML config with ${ENV:-default} interpolation:
+│                           #   app, database, session, logging, filesystem,
+│                           #   queue, cache, mail
 ├── database/
-│   ├── migrations/
+│   ├── migrations/         # registered in WithMigrations, bootstrap/app.go
+│   ├── schema/             # schema.sql, dumped by migrate
 │   └── seeders/
 ├── lang/                   # translations (en/messages.yaml, ...)
 ├── resources/views/        # templates
 ├── routes/                 # web.go, api.go
-├── storage/                # cache, logs, sessions
+├── storage/                # cache, logs, sessions (and the SQLite database)
+├── tests/                  # app_test.go: boots the app with apptest.Boot
+├── .env                    # APP_KEY, LOG_LEVEL, drivers; .env.example is committed
 └── main.go
 ```
 
@@ -192,6 +214,24 @@ config.MustValidate(cfg,
 ```
 
 All missing keys are reported together; empty strings count as missing.
+
+The framework's own sections are checked the same way. A driver, store,
+disk, channel or level that does not exist stops the boot with the value
+and the valid ones, rather than quietly running as something else:
+
+| Section | Checked |
+|---|---|
+| `cache` | each store's `driver:` (`memory`, `file`, `redis`), and that `default:` names a store |
+| `filesystem` | each disk's `driver:` (`local`, `s3`, or one added with `Extend`), and that `default:` names a disk |
+| `logging` | that `default:` names a channel, its `driver:` (`console`, `file`, `json`), `level:`, and that a file channel's file opens |
+| `mail` | `driver:` (`smtp`, `ses`, `resend`, `log`, `array`), and smtp's `encryption:` (`tls`, `starttls`, `none`) |
+| `queue` | `default:` and each connection's `driver:` - see [Queues](queue.md#connections) |
+| `session` | `driver:` (`memory`, `file`, `database`, `redis`), and that the `files` directory can be made |
+
+A section that is not there at all gets the documented default. Cache
+stores and filesystem disks are checked once every provider has booted,
+so a store or a driver an application provider adds counts. Names are
+checked, not connections: a redis that is down still fails on first use.
 
 ## Typed configuration
 

@@ -9,9 +9,12 @@ and `go run . <command>` is the application's `artisan`.
 
 ```bash
 go run . serve            # the development server, http://localhost:3000
-go run . --help           # every command: make:*, migrate, queue:work, route:list...
+go run . --help           # every command: migrate, queue:work, route:list...
 go run . route:list       # the routes and their names
-go test ./...             # the tests
+go run . migrate          # run the migrations
+genesys make:model Post -m           # generators; `genesys` runs them without building the app,
+genesys make:migration add_slug_to_posts_table   # so they work while it does not compile
+go test ./...             # the tests; tests/app_test.go boots the app with apptest.Boot
 go vet ./... && genesys vet ./...   # genesys vet checks route, view, column and config names
 genesys models ./app/models          # regenerate the typed table descriptors after changing a model
 ```
@@ -44,6 +47,11 @@ follows it: `database.Context(ctx.Context())` for the ORM,
 `*http.Context` itself to a goroutine; use `ctx.Background(fn)` for work
 that should not hold up the response, or dispatch a job.
 
+Tests boot the real application with
+`apptest.Boot(t, bootstrap.App)` - an in-memory database, the migrations
+run - and drive it with `app.HTTP()` (JSON) or `app.Browser()` (sessions
+and CSRF, like a form). `genesys make:test Posts` writes one.
+
 In tests, `clock.Freeze(t)` stops the framework's clock and `Travel` moves
 it, so timestamps, expiries and delayed jobs can be tested without waiting.
 
@@ -52,6 +60,8 @@ it, so timestamps, expiries and delayed jobs can be tested without waiting.
 - `app/` - controllers, models, policies, requests, jobs, providers
 - `bootstrap/app.go` - the application's configuration
 - `config/` - YAML settings; `${VAR:-default}` reads `.env`
-- `database/migrations/` - migrations, registered in `migrations.go`
+- `database/migrations/` - migrations, listed in `WithMigrations` in
+  `bootstrap/app.go` (`make:migration` adds them)
+- `tests/` - tests that boot the application
 - `resources/views/` - templates
 - `routes/` - `web.go` (sessions, CSRF) and `api.go` (under `/api`, CORS)

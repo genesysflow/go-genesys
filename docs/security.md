@@ -32,8 +32,13 @@ start a second statement, whatever it spells.
 
 ```go
 builder.Where("name", "'; DROP TABLE users; --")
-// SELECT * FROM "users" WHERE "name" = ?   ["'; DROP TABLE users; --"]
+// PostgreSQL:     SELECT * FROM "users" WHERE "name" = $1   ["'; DROP TABLE users; --"]
+// SQLite, MySQL:  SELECT * FROM `users` WHERE `name` = ?    ["'; DROP TABLE users; --"]
 ```
+
+Each driver quotes identifiers its own way - double quotes on
+PostgreSQL, backticks on SQLite and MySQL - and the value is a parameter
+on all of them.
 
 That holds for every clause that takes a value - `Where`, `OrWhere`,
 `WhereIn`, `WhereNotIn`, `WhereBetween`, `Having`, `WhereGroup` - and for
@@ -125,10 +130,15 @@ destination for you.
 limits the endpoints that check a credential, answers identically for
 known and unknown addresses, and never flashes a password back into a
 form. Give it the application's cache store so the rate limit holds
-across restarts and instances:
+across restarts and instances - in `New`, in the generated
+`app/http/auth/wiring.go`:
 
 ```go
-controller := &auth.Controller{Guard: guard, Limiter: cacheStore}
+return &Controller{
+    Guard:   stateful,
+    Limiter: cacheStore,
+    // ...
+}, nil
 ```
 
 Authorize every write with the policy that governs it, on the route, so

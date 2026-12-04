@@ -350,7 +350,7 @@ func ScheduleTestCommand(app contracts.Application) *cli.Command {
 				return nil
 			}
 
-			return fmt.Errorf("schedule:test: no scheduled task described as %q", wanted)
+			return scheduleTaskNotFound(scheduler, wanted)
 		},
 	}
 }

@@ -1,0 +1,18 @@
+package tests
+
+import (
+	"testing"
+
+	"{{.ModulePath}}/bootstrap"
+
+	"github.com/genesysflow/go-genesys/testutil/apptest"
+)
+
+// The application boots as `serve` boots it - against a private
+// in-memory database, with the migrations run - and answers.
+func TestTheApplicationAnswers(t *testing.T) {
+	app := apptest.Boot(t, bootstrap.App)
+
+	app.HTTP().Get("/").AssertOK()
+	app.HTTP().Get("/up").AssertOK()
+}

@@ -5,6 +5,7 @@ import (
 
 	"github.com/genesysflow/go-genesys/container"
 	"github.com/genesysflow/go-genesys/http"
+	"github.com/genesysflow/go-genesys/internal/registration"
 	"github.com/genesysflow/go-genesys/view"
 )
 
@@ -78,7 +79,14 @@ func (r *Routing) register(middleware *Middleware) func(*http.Router) {
 	webStack, apiStack := middleware.webStack(), middleware.apiStack()
 	preflights := middleware.answersPreflights()
 
+	checks := middleware.checks
+
 	return func(router *http.Router) {
+		// Checked with the routes' own, once the application has booted.
+		for _, check := range checks {
+			registration.Defer(check)
+		}
+
 		if health != "" {
 			router.Health(health)
 		}

@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Rule is one or more validator checks on a field.
@@ -173,6 +174,29 @@ func Custom(name string, param ...string) Basic {
 	}
 	return basic(name)
 }
+
+// Date requires a date written in layout - Go's reference time, as in
+// "2006-01-02" or time.RFC3339 - Laravel's date_format. A string field
+// must parse with it; a time.Time field, which only decodes from a date,
+// always passes.
+//
+//	validation.Field(&r.DueOn, rule.Optional(), rule.Date(time.DateOnly))
+func Date(layout string) Basic {
+	if layout == "" {
+		panic("rule.Date: give a layout, such as time.DateOnly or time.RFC3339")
+	}
+	return basic("date_format", escape(layout))
+}
+
+// After requires a date strictly after t, Before one strictly before it:
+// a time.Time field, or a string in RFC 3339, 2006-01-02T15:04:05,
+// 2006-01-02 15:04:05 or 2006-01-02.
+//
+//	validation.Field(&r.ExpiresAt, rule.Optional(), rule.After(clock.Now()))
+func After(t time.Time) Basic { return basic("after", t.UTC().Format(time.RFC3339Nano)) }
+
+// Before requires a date strictly before t; see After.
+func Before(t time.Time) Basic { return basic("before", t.UTC().Format(time.RFC3339Nano)) }
 
 // Table is anything that names a table - a generated model descriptor
 // such as models.Posts.

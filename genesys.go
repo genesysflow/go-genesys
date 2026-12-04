@@ -50,6 +50,7 @@ import (
 	"github.com/genesysflow/go-genesys/foundation"
 	"github.com/genesysflow/go-genesys/http"
 	httpmw "github.com/genesysflow/go-genesys/http/middleware"
+	"github.com/genesysflow/go-genesys/internal/registration"
 	"github.com/genesysflow/go-genesys/providers"
 	"github.com/genesysflow/go-genesys/queue"
 	"github.com/genesysflow/go-genesys/schedule"
@@ -64,6 +65,7 @@ type Builder struct {
 
 	providers    []contracts.ServiceProvider
 	userProvider auth.UserProvider
+	policies     []auth.PolicyBinding
 
 	routing    []func(*Routing)
 	middleware []func(*Middleware)
@@ -120,6 +122,24 @@ func (b *Builder) WithProviders(providers ...contracts.ServiceProvider) *Builder
 //	WithAuth(auth.NewORMUserProvider[models.User]())
 func (b *Builder) WithAuth(users auth.UserProvider) *Builder {
 	b.userProvider = users
+	return b
+}
+
+// WithPolicies binds the application's authorization policies to the
+// models they govern - Laravel's AuthServiceProvider $policies - with the
+// model named by its type:
+//
+//	WithPolicies(
+//	    auth.PolicyFor[models.Post](&policies.PostPolicy{}),
+//	    auth.PolicyFor[models.Comment](&policies.CommentPolicy{}),
+//	)
+//
+// They are registered on the gate as soon as it exists, before any
+// provider boots. A policy RegisterPolicy would refuse - an ability with
+// the wrong signature, or one taking another model than the one it is
+// bound to - stops the application at boot.
+func (b *Builder) WithPolicies(policies ...auth.PolicyBinding) *Builder {
+	b.policies = append(b.policies, policies...)
 	return b
 }
 
@@ -253,7 +273,9 @@ func (b *Builder) WithCommands(commands ...*cli.Command) *Builder {
 }
 
 // WithCobra hands the CLI's root Cobra command to fn, for commands
-// written directly against Cobra - what `make:command` generates:
+// written directly against Cobra. A new command is better written as a
+// cli.Command - what `make:command` generates - and listed with
+// WithCommands; WithCobra is for one that needs Cobra itself:
 //
 //	WithCobra(func(app contracts.Application, root *cobra.Command) {
 //	    root.AddCommand(console.ReportCommand(app))
@@ -294,31 +316,44 @@ func (b *Builder) Booted(fn func(app contracts.Application)) *Builder {
 func (b *Builder) Create() *foundation.Application {
 	app := foundation.New(b.basePath)
 
+	// First, so its Boot - which reports every provider that failed to
+	// register - runs before the half-registered provider's own Boot does.
+	failures := &registrationFailures{}
+	_ = app.Register(failures)
+
 	for _, provider := range b.providerList() {
-		if err := app.Register(provider); err != nil {
-			app.GetLogger().Error("A service provider failed to register", "error", err.Error())
-		}
+		failures.add(app.Register(provider))
 	}
 
 	for _, job := range b.jobs {
-		queue.RegisterJobType(job)
+		failures.add(registerJob(job))
 	}
 	if len(b.events) > 0 {
 		dispatcher, err := container.Resolve[*events.Dispatcher](app)
-		if err != nil {
+		switch {
+		case err == nil:
+			for _, fn := range b.events {
+				fn(dispatcher)
+			}
+		case !failures.any():
 			panic("genesys: WithEvents needs the event dispatcher, but none is registered: " + err.Error())
 		}
-		for _, fn := range b.events {
-			fn(dispatcher)
-		}
+		// Otherwise a provider failed to register - the event provider,
+		// most likely - and that failure, which Boot reports, is the
+		// cause worth reading.
 	}
 
 	// Built after the providers have registered, so the logger the
 	// request log writes to is the configured one, not the bootstrap one.
 	middleware := newMiddleware(app)
-	for _, fn := range b.middleware {
-		fn(middleware)
-	}
+	// A guard the global or group middleware names is checked when the
+	// routes register, with theirs: the guards exist only once the
+	// application has booted.
+	middleware.checks = registration.Collect(func() {
+		for _, fn := range b.middleware {
+			fn(middleware)
+		}
+	})
 	if provider := b.tracer(app); provider != nil {
 		// Outermost, so the request's span covers everything else.
 		middleware.global = append([]http.MiddlewareFunc{httpmw.Trace(provider)}, middleware.global...)
@@ -341,27 +376,46 @@ func (b *Builder) Create() *foundation.Application {
 
 	name, short, long := b.consoleNames(app)
 	commands, cobraHooks := b.commands, b.cobra
-	app.Register(&console.ConsoleServiceProvider{
+	failures.add(app.Register(&console.ConsoleServiceProvider{
 		AppName:    name,
 		AppShort:   short,
 		AppLong:    long,
 		Routes:     routing.register(middleware),
 		Middleware: middleware.globalStack(),
 		Commands: func(root *cobra.Command) {
+			framework := slices.Clone(root.Commands())
 			for _, command := range commands {
 				root.AddCommand(command.Cobra(app))
 			}
 			for _, fn := range cobraHooks {
 				fn(app, root)
 			}
+			bindRouterForCommands(app, root, framework)
 		},
-	})
+	}))
 
 	for _, fn := range b.booted {
 		app.Booted(fn)
 	}
 
 	return app
+}
+
+// registerJob registers a WithJobs job, returning what RegisterJobType
+// refuses - a queue tag that is not queue:"model", a model field that
+// cannot be stored by key - for the boot to report with the rest.
+func registerJob(job queue.Job) (err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if asError, ok := recovered.(error); ok {
+				err = fmt.Errorf("WithJobs: %w", asError)
+				return
+			}
+			err = fmt.Errorf("WithJobs: %v", recovered)
+		}
+	}()
+	queue.RegisterJobType(job)
+	return nil
 }
 
 // tracer runs the WithTracing setup, binds the provider it returns for
@@ -437,6 +491,7 @@ func (b *Builder) providerList() []contracts.ServiceProvider {
 		take(&providers.NotificationServiceProvider{}),
 		take(&providers.LangServiceProvider{}),
 		take(&providers.AuthServiceProvider{UserProvider: b.userProvider}),
+		&policyProvider{policies: slices.Clone(b.policies)},
 	}
 
 	scheduled := b.schedule
@@ -486,7 +541,11 @@ func (b *Builder) consoleNames(app *foundation.Application) (name, short, long s
 //	}
 func Run(app *foundation.Application) {
 	if err := run(app); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		// A command's error the console kernel has printed already.
+		var reported *printedError
+		if !errors.As(err, &reported) {
+			fmt.Fprintln(os.Stderr, err)
+		}
 		os.Exit(1)
 	}
 }
@@ -501,8 +560,50 @@ func run(app *foundation.Application) error {
 	if err != nil {
 		return fmt.Errorf("no console kernel: configure the application with genesys.Configure: %w", err)
 	}
-	return kernel.Run()
+	if err := kernel.Run(); err != nil {
+		return &printedError{err}
+	}
+	return nil
 }
+
+// printedError is a command's error the console kernel has printed, so
+// Run does not print it a second time.
+type printedError struct{ err error }
+
+func (e *printedError) Error() string { return e.err.Error() }
+
+func (e *printedError) Unwrap() error { return e.err }
+
+// policyProvider registers the WithPolicies bindings on the gate as soon
+// as the auth provider has made it, so every provider's Boot sees them;
+// anything wrong is reported when it boots, which stops the application.
+type policyProvider struct {
+	policies []auth.PolicyBinding
+	err      error
+}
+
+func (p *policyProvider) Register(app contracts.Application) error {
+	if len(p.policies) == 0 {
+		return nil
+	}
+	gate, err := container.Resolve[*auth.Gate](app)
+	if err != nil {
+		p.err = fmt.Errorf("genesys: WithPolicies needs the gate, but none is registered: %w", err)
+		return nil
+	}
+	var problems []error
+	for _, policy := range p.policies {
+		if err := policy.Register(gate); err != nil {
+			problems = append(problems, err)
+		}
+	}
+	p.err = errors.Join(problems...)
+	return nil
+}
+
+func (p *policyProvider) Boot(contracts.Application) error { return p.err }
+
+func (p *policyProvider) Provides() []string { return nil }
 
 // configProvider binds the WithConfig sections. They are read when it
 // registers, so other providers can resolve them; anything wrong is
@@ -526,3 +627,26 @@ func (p *configProvider) Register(app contracts.Application) error {
 func (p *configProvider) Boot(contracts.Application) error { return p.err }
 
 func (p *configProvider) Provides() []string { return nil }
+
+// registrationFailures carries the providers that failed to register in
+// Create - which cannot return an error - to Boot, which stops the
+// application with them, as it does for a provider that fails to boot.
+// It registers first, so it boots before a provider whose Register
+// failed half-way would boot on what it left behind.
+type registrationFailures struct {
+	errs []error
+}
+
+func (f *registrationFailures) add(err error) {
+	if err != nil {
+		f.errs = append(f.errs, err)
+	}
+}
+
+func (f *registrationFailures) any() bool { return len(f.errs) > 0 }
+
+func (f *registrationFailures) Register(contracts.Application) error { return nil }
+
+func (f *registrationFailures) Boot(contracts.Application) error { return errors.Join(f.errs...) }
+
+func (f *registrationFailures) Provides() []string { return nil }

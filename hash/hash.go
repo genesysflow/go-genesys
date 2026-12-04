@@ -11,6 +11,7 @@ package hash
 import (
 	"errors"
 	"fmt"
+	"sync/atomic"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -99,31 +100,36 @@ func (h *Hasher) Cost() int {
 	return h.cost
 }
 
-// defaultHasher backs the package-level helpers.
-var defaultHasher = New()
+// defaultHasher backs the package-level helpers. It is swapped whole by
+// SetDefaultCost, so a hash in flight finishes at the cost it started at.
+var defaultHasher atomic.Pointer[Hasher]
+
+func init() {
+	defaultHasher.Store(New())
+}
 
 // SetDefaultCost replaces the work factor used by the package-level
 // helpers. Out-of-range values fall back to DefaultCost, as with New.
 //
-// It is meant for process setup, before any hashing happens - most often a
-// test binary's TestMain lowering the cost to bcrypt.MinCost, since a
-// cost-12 hash takes seconds under the race detector. It is not safe to call
-// concurrently with Make, Check or NeedsRehash.
+// It is meant for process setup - most often a test binary lowering the
+// cost to bcrypt.MinCost, since a cost-12 hash takes seconds under the race
+// detector. It is safe to call while other goroutines hash: each Make,
+// Check or NeedsRehash uses the cost that was set when it began.
 func SetDefaultCost(cost int) {
-	defaultHasher = New(cost)
+	defaultHasher.Store(New(cost))
 }
 
 // Make hashes a plaintext password using the default hasher.
 func Make(password string) (string, error) {
-	return defaultHasher.Make(password)
+	return defaultHasher.Load().Make(password)
 }
 
 // Check verifies a plaintext password against a hash using the default hasher.
 func Check(password, hashed string) error {
-	return defaultHasher.Check(password, hashed)
+	return defaultHasher.Load().Check(password, hashed)
 }
 
 // NeedsRehash reports whether a hash should be regenerated at the default cost.
 func NeedsRehash(hashed string) bool {
-	return defaultHasher.NeedsRehash(hashed)
+	return defaultHasher.Load().NeedsRehash(hashed)
 }

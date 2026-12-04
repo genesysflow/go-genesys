@@ -1,0 +1,10 @@
+# View Configuration
+
+path: resources/views
+
+# Re-parse templates on every render, so an edit shows up without a
+# restart. Turn it off in production.
+reload: ${VIEW_RELOAD:-true}
+
+# The view every page is wrapped in, rendering it through {{"{{"}}.content{{"}}"}}.
+layout: layouts.app

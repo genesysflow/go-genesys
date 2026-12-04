@@ -16,7 +16,7 @@ A Laravel-inspired web framework for Go, providing elegant syntax and powerful f
 - **Views**: `html/template`-based view layer with layouts, partials, components with slots (`{{component "alert" (dict ...)}}`), view composers, request helpers (`route`, `url`, `asset`, `csrf_field`, `method_field`, `trans`, `config`), and an auto-shared `errors`/`old`/`user` bag for `ctx.View("users.index", data)`
 - **Authentication**: Session and token guards, ORM user provider, login/logout/attempt, remember-me cookies, password reset broker, and signed email verification
 - **Authorization**: Gate with `Define/Allows/Authorize`, before-hooks, and policy structs bound to model types (`auth.RegisterPolicy[Post]`), plus `ctx.Authorize`, `can` route middleware and API tokens (Sanctum-shaped personal access tokens with abilities, expiry and revocation)
-- **Mistakes flagged early**: route guards name policy methods (`auth.Authorize((*PostPolicy).Update, "post")`); generated table descriptors (`models.Posts.Slug`, `models.Posts.Author`) replace column and relation strings; typed config sections stop the boot when a value is missing; template route names are checked at boot; and `genesys vet` checks the names that remain strings
+- **Mistakes flagged early**: route guards name policy methods (`auth.Authorize((*PostPolicy).Update, "post")`); generated table descriptors (`models.Posts.Slug`, `models.Posts.Author`) replace column and relation strings; typed config sections stop the boot when a value is missing; template route names, relation keys, schedules, queue connections and policy bindings are checked at boot - `serve` refuses to start rather than run without a route; SQLite rejects a misspelt column instead of reading it as a string; and `genesys vet` checks the names that remain strings, including facade calls, templates, route parameters and `db.Table` columns
 - **Sessions**: Memory, file, database, and Redis drivers; flash data and old input
 - **Cache**: Memory, file, and Redis stores with `Remember`, `Increment`, `Add`, `Pull`, atomic locks (`cache.NewLock`), and a cache-backed `Throttle` rate limiter
 - **Queue**: Sync, memory, database, and Redis drivers; named queues with priority draining (`--queue=high,default`); workers with retries/backoff, failed-job management, job middleware (`WithoutOverlapping`, unique dispatch), chaining (`queue.Chain`), and batches with `Then/Catch/Finally` plus a cross-process `job_batches` repository
@@ -36,7 +36,7 @@ A Laravel-inspired web framework for Go, providing elegant syntax and powerful f
 - **Logging**: Structured logging with multiple channels
 - **Console**: Rich CLI — `migrate`, `queue:work`, `schedule:work`, `route:list`, `about`, `db:seed`, `db:show`, `cache:clear`, `storage:link`, `config:show`, `key:generate`, twenty-plus `make:*` generators and `make:auth` scaffolding, all built on a command base with prompts, tables and progress bars
 - **Facades**: Static accessors for every core service (`db`, `cache`, `queue`, `auth`, `mail`, ...)
-- **Testing**: HTTP test DSL (`http.NewTestCase`) with `ActingAs`, a cookie jar and Laravel-style assertions, database assertions (`testutil/dbtest`), plus queue/event/mail/notification fakes
+- **Testing**: `apptest.Boot(t, bootstrap.App)` boots the real application against a private in-memory database; HTTP test DSL with `ActingAs`/`ActingAsToken`, a cookie jar and Laravel-style assertions, database assertions (`testutil/dbtest`), plus queue/event/mail/notification fakes
 - **Maintenance Mode**: `go run . down`/`up` with secret bypass and 503 + Retry-After
 - **DB Observability**: `manager.Listen` fires a QueryEvent (SQL, bindings, duration) for every query, and the `devtools` panel renders requests and queries during development
 - **Fake Data**: `support/faker` for factories and seeders (deterministic when seeded)
@@ -51,9 +51,10 @@ go get github.com/genesysflow/go-genesys
 
 ```bash
 go install github.com/genesysflow/go-genesys/cmd/genesys@latest
-genesys new myapp && cd myapp
-go mod tidy && go run . key:generate
-go run . serve
+genesys new myapp && cd myapp     # writes APP_KEY for you
+go mod tidy && go run . migrate
+go run . serve                    # http://localhost:3000, or $PORT
+go test ./...                     # the scaffolded tests boot the real app
 ```
 
 An application is configured in one place, `bootstrap/app.go`, the way
@@ -462,22 +463,25 @@ go install github.com/genesysflow/go-genesys/cmd/genesys@latest
 genesys new myapp
 genesys upgrade              # move a project to the latest framework release
 
+# Generators run from the genesys binary, so they work even while the
+# application does not compile (`go run . make:...` works too)
+genesys make:model Post -a                  # model + migration, factory, seeder, policy, controller
+genesys make:controller PostController -r   # HTML resource controller (--api for JSON)
+genesys make:migration create_posts_table   # Create("posts")
+genesys make:migration add_slug_to_posts_table
+genesys make:policy PostPolicy --model Post
+genesys make:request StorePost
+genesys make:job SendEmail
+genesys make:event OrderShipped
+genesys make:listener SendReceipt --event OrderShipped
+genesys make:command SyncOrders             # a cli.Command for WithCommands
+genesys make:test PostsTest
+genesys make:auth                           # login, registration, password reset
+genesys vet ./...                           # check the names that remain strings
+genesys models ./app/models                 # regenerate table descriptors
+
 # Everything else runs on the application itself: a Genesys app is its
 # own CLI. Inside the project, use `go run .` or the built binary.
-
-# Generators
-go run . make:controller UserController
-go run . make:model User
-go run . make:migration create_users_table
-go run . make:middleware AuthMiddleware
-go run . make:provider MyServiceProvider
-go run . make:job SendEmail
-go run . make:event OrderShipped
-go run . make:listener SendReceipt --event OrderShipped
-go run . make:seeder Users
-go run . make:request StoreUser
-go run . make:command SyncOrders
-go run . make:policy Post
 
 # Database
 go run . migrate              # run pending migrations
@@ -488,7 +492,7 @@ go run . migrate:status
 go run . db:seed [--seeder users]
 
 # Runtime
-go run . serve [--port=8080]
+go run . serve [--port=8080]   # defaults to $PORT
 go run . queue:work [--queue=default --tries=3]
 go run . queue:failed / queue:retry <id|all>
 go run . schedule:work / schedule:run / schedule:list
@@ -506,16 +510,16 @@ Configuration files use YAML with environment interpolation:
 ```yaml
 # config/app.yaml
 name: MyApp
-env: ${APP_ENV:local}
-debug: ${APP_DEBUG:false}
+env: ${APP_ENV:-local}
+debug: ${APP_DEBUG:-false}
 
 # config/database.yaml
 default: pgsql
 connections:
   pgsql:
     driver: pgsql
-    host: ${DB_HOST:localhost}
-    database: ${DB_DATABASE:myapp}
+    host: ${DB_HOST:-localhost}
+    database: ${DB_DATABASE:-myapp}
 ```
 
 ```go

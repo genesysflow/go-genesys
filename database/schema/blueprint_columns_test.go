@@ -299,10 +299,10 @@ func TestCompositeColumnPrimaryKeyIsDeclaredOnce(t *testing.T) {
 	}
 
 	assert.Equal(t,
-		"CREATE TABLE \"role_user\" (\n"+
-			"  \"role_id\" INTEGER,\n"+
-			"  \"user_id\" INTEGER,\n"+
-			"  PRIMARY KEY (\"role_id\", \"user_id\")\n)",
+		"CREATE TABLE `role_user` (\n"+
+			"  `role_id` INTEGER,\n"+
+			"  `user_id` INTEGER,\n"+
+			"  PRIMARY KEY (`role_id`, `user_id`)\n)",
 		(&SQLiteGrammar{}).CompileCreate(newBlueprint()))
 
 	assert.Equal(t,
@@ -331,9 +331,9 @@ func TestSingleColumnPrimaryKeyStaysInline(t *testing.T) {
 	}
 
 	assert.Equal(t,
-		"CREATE TABLE \"sessions\" (\n"+
-			"  \"id\" VARCHAR(64) PRIMARY KEY,\n"+
-			"  \"payload\" TEXT NOT NULL\n)",
+		"CREATE TABLE `sessions` (\n"+
+			"  `id` VARCHAR(64) PRIMARY KEY,\n"+
+			"  `payload` TEXT NOT NULL\n)",
 		(&SQLiteGrammar{}).CompileCreate(newBlueprint()))
 
 	assert.Equal(t,

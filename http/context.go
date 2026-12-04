@@ -189,7 +189,8 @@ func (c *Context) AbortWithError(code int, err error) error {
 	c.aborted = true
 	c.fiberCtx.Status(code)
 	return c.fiberCtx.JSON(fiber.Map{
-		"error": err.Error(),
+		"error":   err.Error(),
+		"message": err.Error(),
 	}, fiber.MIMEApplicationJSON)
 }
 
@@ -314,7 +315,7 @@ func (c *Context) BadRequest(message ...string) error {
 	if len(message) > 0 {
 		msg = message[0]
 	}
-	return c.fiberCtx.JSON(fiber.Map{"error": msg}, fiber.MIMEApplicationJSON)
+	return c.fiberCtx.JSON(fiber.Map{"error": msg, "message": msg}, fiber.MIMEApplicationJSON)
 }
 
 // Unauthorized sends a 401 Unauthorized response.
@@ -324,7 +325,7 @@ func (c *Context) Unauthorized(message ...string) error {
 	if len(message) > 0 {
 		msg = message[0]
 	}
-	return c.fiberCtx.JSON(fiber.Map{"error": msg}, fiber.MIMEApplicationJSON)
+	return c.fiberCtx.JSON(fiber.Map{"error": msg, "message": msg}, fiber.MIMEApplicationJSON)
 }
 
 // Forbidden sends a 403 Forbidden response.
@@ -334,7 +335,7 @@ func (c *Context) Forbidden(message ...string) error {
 	if len(message) > 0 {
 		msg = message[0]
 	}
-	return c.fiberCtx.JSON(fiber.Map{"error": msg}, fiber.MIMEApplicationJSON)
+	return c.fiberCtx.JSON(fiber.Map{"error": msg, "message": msg}, fiber.MIMEApplicationJSON)
 }
 
 // NotFound sends a 404 Not Found response.
@@ -344,7 +345,7 @@ func (c *Context) NotFound(message ...string) error {
 	if len(message) > 0 {
 		msg = message[0]
 	}
-	return c.fiberCtx.JSON(fiber.Map{"error": msg}, fiber.MIMEApplicationJSON)
+	return c.fiberCtx.JSON(fiber.Map{"error": msg, "message": msg}, fiber.MIMEApplicationJSON)
 }
 
 // InternalServerError sends a 500 Internal Server Error response.
@@ -354,7 +355,7 @@ func (c *Context) InternalServerError(message ...string) error {
 	if len(message) > 0 {
 		msg = message[0]
 	}
-	return c.fiberCtx.JSON(fiber.Map{"error": msg}, fiber.MIMEApplicationJSON)
+	return c.fiberCtx.JSON(fiber.Map{"error": msg, "message": msg}, fiber.MIMEApplicationJSON)
 }
 
 // Cookie sets a cookie.

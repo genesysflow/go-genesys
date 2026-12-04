@@ -30,7 +30,12 @@ type Session struct {
 	newFlash  map[string]any // flashed on this request; visible now and next request
 	mu        sync.RWMutex
 	createdAt time.Time
-	dirty     bool
+	// dirty records a write this request: a Set, Forget, Flash,
+	// Regenerate and the like.
+	dirty bool
+	// fresh records that the request arrived with no session - no cookie,
+	// or one naming a session the store no longer holds.
+	fresh bool
 }
 
 // Manager manages sessions.
@@ -211,6 +216,7 @@ func (m *Manager) Get(c fiber.Ctx) (*Session, error) {
 		store:     sess,
 		sess:      m.store,
 		createdAt: clock.Now(),
+		fresh:     sess.Fresh(),
 	}
 
 	// Data flashed on the previous request is visible for this request only.
@@ -237,6 +243,14 @@ func (m *Manager) Middleware() fiber.Handler {
 		// Continue to next handler
 		handlerErr := c.Next()
 
+		// A request that arrived without a session and wrote nothing to
+		// the one it was given leaves nothing behind: no row in the store,
+		// no cookie. An API call or a health check would otherwise set a
+		// fresh cookie, and store a fresh empty session, every time.
+		if sess.untouched() {
+			return handlerErr
+		}
+
 		// The session is saved whatever the handler returned. A handler
 		// that fails still needs what it wrote to survive: a validation
 		// failure flashes its errors and old input on the way out, and
@@ -262,7 +276,19 @@ func (s *Session) ID() string {
 
 // Regenerate regenerates the session ID.
 func (s *Session) Regenerate() error {
+	s.mu.Lock()
+	s.dirty = true
+	s.mu.Unlock()
 	return s.store.Regenerate()
+}
+
+// untouched reports whether the session is one the request arrived
+// without and has not written to, which there is no reason to store or
+// to send a cookie for.
+func (s *Session) untouched() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.fresh && !s.dirty
 }
 
 // Get retrieves a value from the session. Flash data (from this request or
@@ -500,6 +526,8 @@ func (s *Session) flashMap() map[string]any {
 func (s *Session) Destroy() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	s.dirty = true
 
 	return s.store.Destroy()
 }

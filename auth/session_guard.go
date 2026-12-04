@@ -132,7 +132,12 @@ func (g *SessionGuard) Logout(ctx *http.Context) error {
 
 // User returns the authenticated user, or nil. The lookup is cached for
 // the rest of the request.
+//
+// In a test, the user a TestCase's ActingAs names comes first.
 func (g *SessionGuard) User(ctx *http.Context) Authenticatable {
+	if user, _, ok := actingUser(ctx); ok {
+		return user
+	}
 	if cached := ctx.Get(g.cacheKey()); cached != nil {
 		if user, ok := cached.(Authenticatable); ok {
 			return user
@@ -173,4 +178,20 @@ func (g *SessionGuard) ID(ctx *http.Context) any {
 		return user.GetAuthIdentifier()
 	}
 	return nil
+}
+
+// actingUser is the user a test case's ActingAs authenticates the request
+// as, with the abilities of the token it acts with (nil: every ability).
+// Only http.TestCase can set it; ok is false on every other request, and
+// for an acting user that is not Authenticatable.
+func actingUser(ctx *http.Context) (user Authenticatable, abilities []string, ok bool) {
+	acting, abilities, ok := http.ActingUser(ctx)
+	if !ok {
+		return nil, nil, false
+	}
+	user, ok = acting.(Authenticatable)
+	if !ok || user == nil {
+		return nil, nil, false
+	}
+	return user, abilities, true
 }

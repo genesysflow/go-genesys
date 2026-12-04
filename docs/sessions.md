@@ -20,6 +20,10 @@ boots.
 `files` is relative to the application root, not to the directory the
 binary was started from.
 
+A `driver:` other than `memory`, `file`, `database` and `redis`, and a
+`files` directory that cannot be created, stop the boot rather than keep
+sessions in memory.
+
 ## Middleware
 
 The kernel installs the session middleware from the registered manager,
@@ -28,6 +32,13 @@ so registering the provider is all that is needed:
 ```go
 app.Register(&providers.SessionServiceProvider{})
 ```
+
+A session is stored, and its cookie sent, only once something is written
+to it - a `Set`, a flash, a login. A request that arrives without a
+session and only reads - an API call, the health check, a guest viewing a
+page - leaves nothing behind and gets no `Set-Cookie`. A request that
+arrives with a session keeps it, written to or not, so its idle timeout
+still slides.
 
 An application that places the middleware itself - a different store per
 route group, say - turns the automatic one off:

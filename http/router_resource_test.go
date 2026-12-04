@@ -189,3 +189,65 @@ func TestRouterAPIResourceOmitsFormRoutes(t *testing.T) {
 	status, _ := call(t, app, "GET", "/posts/7/edit")
 	assert.Equal(t, http.StatusNotFound, status)
 }
+
+// --- Router.ResourceParam / APIResourceParam ---
+
+// postController reads the post the way a hand-written route's handler
+// does: by the model's own parameter name.
+type postController struct{ recordingController }
+
+func (c *postController) Show(ctx *Context) error { return ctx.String("show:" + ctx.Param("post")) }
+func (c *postController) Edit(ctx *Context) error { return ctx.String("edit:" + ctx.Param("post")) }
+func (c *postController) Update(ctx *Context) error {
+	return ctx.String("update:" + ctx.Param("post"))
+}
+func (c *postController) Destroy(ctx *Context) error {
+	return ctx.String("destroy:" + ctx.Param("post"))
+}
+
+// ResourceParam names the model's parameter after the model - {post} -
+// so BindModel(ctx, "post") reaches it, and URLFor fills it by that name.
+func TestRouterResourceParamNamesTheParameter(t *testing.T) {
+	app := newTestApp()
+	router := NewRouter(&mockApplication{}, app)
+	router.ResourceParam("posts", "post", &postController{})
+
+	for method, want := range map[string]string{"GET": "show:7", "PUT": "update:7", "PATCH": "update:7", "DELETE": "destroy:7"} {
+		status, body := call(t, app, method, "/posts/7")
+		assert.Equal(t, 200, status, method)
+		assert.Equal(t, want, body, method)
+	}
+	status, body := call(t, app, "GET", "/posts/7/edit")
+	assert.Equal(t, 200, status)
+	assert.Equal(t, "edit:7", body)
+	status, body = call(t, app, "GET", "/posts/create")
+	assert.Equal(t, 200, status)
+	assert.Equal(t, "create", body)
+
+	show, err := router.URLFor("posts.show", map[string]any{"post": 7})
+	require.NoError(t, err)
+	assert.Equal(t, "/posts/7", show)
+	_, err = router.URLFor("posts.edit", map[string]any{"id": 7})
+	assert.ErrorContains(t, err, `needs "post"`)
+}
+
+func TestRouterAPIResourceParamOmitsTheForms(t *testing.T) {
+	app := newTestApp()
+	router := NewRouter(&mockApplication{}, app)
+	router.APIResourceParam("posts", "post", &postController{})
+
+	status, body := call(t, app, "GET", "/posts/7")
+	assert.Equal(t, 200, status)
+	assert.Equal(t, "show:7", body)
+	assert.Nil(t, router.NamedRoute("posts.create"))
+	assert.Nil(t, router.NamedRoute("posts.edit"))
+	assert.NotNil(t, router.NamedRoute("posts.destroy"))
+}
+
+// A parameter that is not a plain name fails the route file.
+func TestRouterResourceParamRefusesABadName(t *testing.T) {
+	router := NewRouter(&mockApplication{}, newTestApp())
+	for _, param := range []string{"", "{post}", "blog-post", "post/id", "pöst"} {
+		assert.Panics(t, func() { router.ResourceParam("posts", param, &postController{}) }, param)
+	}
+}
