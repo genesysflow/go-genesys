@@ -23,6 +23,7 @@ type Router struct {
 	app         contracts.Application
 	fiber       *fiber.App
 	prefix      string
+	namePrefix  string
 	middleware  []MiddlewareFunc
 	routes      []*Route
 	namedRoutes map[string]*Route
@@ -214,7 +215,7 @@ func (r *Router) Match(methods []string, path string, handler HandlerFunc, middl
 
 // addRoute adds a route to the router.
 func (r *Router) addRoute(method, path string, handler HandlerFunc, middleware ...MiddlewareFunc) *Route {
-	fullPath := r.prefix + path
+	fullPath := r.prefix + normalizePath(path)
 
 	route := &Route{
 		method:  method,
@@ -256,7 +257,8 @@ func (r *Router) Group(prefix string, fn func(*Router), middleware ...Middleware
 	group := &Router{
 		app:         r.app,
 		fiber:       r.fiber,
-		prefix:      r.prefix + prefix,
+		prefix:      r.prefix + normalizePath(prefix),
+		namePrefix:  r.namePrefix,
 		middleware:  slices.Clone(middleware), // owned, as for a route's
 		routes:      make([]*Route, 0),
 		namedRoutes: r.namedRoutes, // Share named routes with parent
@@ -355,8 +357,13 @@ type Route struct {
 	chain      atomic.Pointer[middlewareChain]
 }
 
-// Name sets the route name.
+// Name sets the route name. Inside a group started with Router.Name, the
+// group's prefix is prepended: "show" under Name("posts.") is
+// "posts.show".
 func (r *Route) Name(name string) *Route {
+	if r.router != nil {
+		name = r.router.namePrefix + name
+	}
 	r.name = name
 	if r.router != nil {
 		r.router.namedRoutes[name] = r

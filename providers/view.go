@@ -81,6 +81,18 @@ func wireViewHelpers(app contracts.Application, manager *view.Manager) {
 		return router.URL(name, params...)
 	})
 
+	// A name no route carries, or a parameter left out, fails the render
+	// rather than printing a dead link. Without a router - a mail view
+	// rendered by a queue worker - there is nothing to ask, and the link
+	// is left empty as before.
+	manager.SetRouteResolver(func(name string, params ...map[string]any) (string, error) {
+		router, err := container.Resolve[*http.Router](app, "router")
+		if err != nil {
+			return "", nil
+		}
+		return router.URLFor(name, params...)
+	})
+
 	manager.SetTranslator(func(key string, replacements ...map[string]string) string {
 		translator, err := container.Resolve[*lang.Translator](app, "translator")
 		if err != nil {

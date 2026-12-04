@@ -90,14 +90,16 @@ controller.Routes(router)
 
 ## Custom commands
 
+Register them in `bootstrap/app.go`. Commands built on the command base
+(`cli.Command`) are listed directly; raw Cobra commands - what
+`make:command` scaffolds - go through `WithCobra`:
+
 ```go
-app.Register(&console.ConsoleServiceProvider{
-    AppName: "myapp",
-    Routes:  routes.Register,
-    Commands: func(root *cobra.Command) {
-        root.AddCommand(myconsole.SyncOrdersCommand(app))
-    },
-})
+genesys.Configure().
+    WithCommands(myconsole.SyncOrders()).
+    WithCobra(func(app contracts.Application, root *cobra.Command) {
+        root.AddCommand(myconsole.ReportCommand(app))
+    })
 ```
 
 `go run . make:command SyncOrders` scaffolds the command file.
@@ -108,6 +110,47 @@ app.Register(&console.ConsoleServiceProvider{
 genesys new myapp      # full project skeleton
 genesys upgrade        # refresh framework scaffolding
 ```
+
+## genesys models
+
+Writes the table descriptors for a package of models - see
+[Database](database.md#table-descriptors). `--check` writes nothing and
+fails when the file is out of date.
+
+## genesys vet
+
+Run from the application's root, `genesys vet` checks the names the
+application spells as strings against what they name:
+
+| Check | What |
+| --- | --- |
+| `route` | `RedirectToRoute`, `URLFor`, `URL`, `NamedRoute` name a route declared with `.Name` or `Resource` |
+| `view` | `ctx.View`, `ViewIn` and the view manager's render calls name a template under the views directory |
+| `relation` | `With`, `Has`, `WhereHas`, `Load` name a relation; `WithCount` also needs the `<Relation>Count` field |
+| `column` | `Where`, `OrderBy`, `Latest`, `FirstWhere` and friends name a column of the queried model |
+| `config` | `GetString` and friends, `config.Section` and `config.Bind` name a key in `config/*.yaml` |
+| `authorize` | `auth.Authorize(..., "post")` sits on a route whose path has `{post}` |
+
+```
+$ genesys vet
+app/http/blog/controller.go:208:29: route "posts.indx" is not declared (route)
+app/jobs/weekly_digest.go:31:15: models.Post has no column "publshed_at" (column)
+```
+
+It reports only what it can prove. A name computed at run time, a query
+over a type parameter, a column qualified with a table, a query that
+went through `Builder()` or `Scope()`, a config file that does not exist
+and a route inside a group whose prefix is not a constant are all left
+alone; a route name set from a variable turns the route check off, with
+a note. Route names declared in a function that receives its router
+match a use under any group prefix. One case it cannot see through: a
+router passed into a function is read as unprefixed, so an
+`auth.Authorize` whose `{param}` lives only in the caller's `Prefix(...)`
+is reported - silence that line.
+A guard wrapped in a helper of your own (`can := func(...) { return
+auth.Authorize(...) }`) is not followed - the guard's own check at run
+time still reports it. `//genesys:vet-ignore` on a line, or the line
+before, silences it. The command exits non-zero when it finds anything.
 
 ## Writing a command
 

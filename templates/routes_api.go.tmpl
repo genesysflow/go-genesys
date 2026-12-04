@@ -2,14 +2,14 @@ package routes
 
 import "github.com/genesysflow/go-genesys/http"
 
-// API registers API routes.
+// API registers the JSON API. Routes here are mounted under /api, so
+// "/v1" answers at /api/v1, and run the api middleware group.
 func API(r *http.Router) {
-	// API v1 routes
-	r.Group("/api/v1", func(api *http.Router) {
-		api.GET("/", func(ctx *http.Context) error {
+	r.Prefix("/v1").Name("api.v1.").Group(func(r *http.Router) {
+		r.Get("/", func(ctx *http.Context) error {
 			return ctx.JSONResponse(map[string]any{
 				"message": "API v1",
 			})
-		})
+		}).Name("index")
 	})
 }

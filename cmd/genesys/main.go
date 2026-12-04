@@ -24,6 +24,8 @@ Inspired by Laravel's elegant syntax and powerful features.`,
 	// Add commands
 	rootCmd.AddCommand(commands.NewCmd())
 	rootCmd.AddCommand(commands.UpgradeCmd())
+	rootCmd.AddCommand(commands.ModelsCmd())
+	rootCmd.AddCommand(commands.VetCmd())
 
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)

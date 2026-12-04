@@ -3,72 +3,98 @@ package bootstrap
 import (
 	"time"
 
+	"github.com/genesysflow/go-genesys"
 	"github.com/genesysflow/go-genesys/auth"
-	"github.com/genesysflow/go-genesys/console"
-	"github.com/genesysflow/go-genesys/database/migrations"
+	"github.com/genesysflow/go-genesys/config"
 	"github.com/genesysflow/go-genesys/database/seed"
+	"github.com/genesysflow/go-genesys/events"
 	appconsole "github.com/genesysflow/go-genesys/example/app/console"
+	"github.com/genesysflow/go-genesys/example/app/jobs"
+	"github.com/genesysflow/go-genesys/example/app/listeners"
 	"github.com/genesysflow/go-genesys/example/app/models"
-	appProviders "github.com/genesysflow/go-genesys/example/app/providers"
+	"github.com/genesysflow/go-genesys/example/app/providers"
+	"github.com/genesysflow/go-genesys/example/app/settings"
 	"github.com/genesysflow/go-genesys/example/app/tasks"
 	m "github.com/genesysflow/go-genesys/example/database/migrations"
 	"github.com/genesysflow/go-genesys/example/database/seeders"
 	"github.com/genesysflow/go-genesys/example/routes"
 	"github.com/genesysflow/go-genesys/foundation"
 	"github.com/genesysflow/go-genesys/http"
-	"github.com/genesysflow/go-genesys/providers"
+	"github.com/genesysflow/go-genesys/http/middleware"
 	"github.com/genesysflow/go-genesys/schedule"
-	"github.com/spf13/cobra"
 )
 
-// App creates and configures the application instance.
+// App creates the application.
 //
 // The base path defaults to the working directory, which is where the
 // binary runs from. Tests pass the application root explicitly, since a
 // package's tests run in their own directory.
 func App(basePath ...string) *foundation.Application {
-	root := "."
-	if len(basePath) > 0 && basePath[0] != "" {
-		root = basePath[0]
-	}
+	return genesys.Configure(basePath...).
+		WithName("example", "Go-Genesys Example Application",
+			"A demonstration application showcasing the Go-Genesys framework features.").
+		WithProviders(
+			&providers.AppServiceProvider{},
+			// The blog's own wiring: policies, the polymorphic registry,
+			// queued jobs and event listeners.
+			&providers.BlogServiceProvider{},
+		).
+		WithAuth(auth.NewORMUserProvider[models.User]()).
+		// config/app.yaml, read into a struct at boot: a missing APP_URL
+		// stops the application rather than mailing links to "/reset".
+		WithConfig(config.Bind[settings.App]("app")).
+		WithRouting(func(routing *genesys.Routing) {
+			routing.Web(routes.Web).
+				API(routes.API).
+				Health("/up").
+				Then(routes.Devtools)
+		}).
+		WithMiddleware(func(m *genesys.Middleware) {
+			// The headers that cost nothing and close whole classes of
+			// attack: no MIME sniffing, no framing, no referrer leaking to
+			// other sites. HSTS is deliberately left off until the
+			// operator knows every subdomain is served over TLS.
+			m.Append(middleware.Secure())
 
-	app := foundation.New(root)
+			// Who is reading, and what they may do, on every request - not
+			// only the guarded ones. A public page has to know both: to
+			// show an edit link, and to let a draft's author past the
+			// policy that hides it. Both find the guard and the gate
+			// themselves, once the providers have built them.
+			m.Append(auth.ResolveUsers(), auth.ShareGate())
 
-	// Register core service providers
-	app.Register(&providers.AppServiceProvider{})
-	app.Register(&appProviders.AppServiceProvider{})
-	app.Register(&providers.LogServiceProvider{})
-	app.Register(&providers.ValidationServiceProvider{})
-	app.Register(&providers.SessionServiceProvider{})
-	app.Register(&providers.DatabaseServiceProvider{})
-	app.Register(&providers.FilesystemServiceProvider{})
-	app.Register(&providers.CacheServiceProvider{})
-	app.Register(&providers.QueueServiceProvider{})
-	app.Register(&providers.EventServiceProvider{})
-	app.Register(&providers.EncryptionServiceProvider{})
-	app.Register(&providers.ViewServiceProvider{})
-	app.Register(&providers.MailServiceProvider{})
-	app.Register(&providers.NotificationServiceProvider{})
-	app.Register(&providers.LangServiceProvider{})
+			// The blog's edit, delete and revoke buttons are HTML forms,
+			// and a form can only be submitted as GET or POST. This turns
+			// the _method field that method_field renders into the verb
+			// the router dispatches on.
+			//
+			// It runs before routing because it has to: ordinary
+			// middleware runs inside the handler the router already
+			// picked, and a POST that meant DELETE has been answered 405
+			// long before it gets a turn. It also settles the verb before
+			// the CSRF check and the request log look at it.
+			m.PreRouting(middleware.MethodOverride())
 
-	// Authentication: the session guard for the site, and (once the
-	// database is up) the token repository the API authenticates with.
-	app.Register(&providers.AuthServiceProvider{
-		UserProvider: auth.NewORMUserProvider[models.User](),
-	})
-
-	// The blog's own wiring: policies, the polymorphic registry, queued
-	// jobs and event listeners.
-	app.Register(&appProviders.BlogServiceProvider{})
-
-	// Scheduled tasks: run with `example schedule:work` (or schedule:run
-	// from system cron).
-	app.Register(&providers.ScheduleServiceProvider{
-		Define: func(s *schedule.Schedule) {
+			// Forms are protected. The token API is not in the web group,
+			// and needs no exemption: it authenticates with a bearer
+			// token rather than a cookie, and without a cookie there is
+			// no cross-site request to forge.
+			m.ValidateCSRFTokens()
+		}).
+		WithServer(func(server *http.KernelConfig) {
+			server.AppName = "Example App"
+			server.ServerHeader = "Example"
+			server.BodyLimit = 100 * 1024 * 1024 // 100MB, for large uploads
+			server.ReadTimeout = 60 * time.Second
+			server.WriteTimeout = 60 * time.Second
+		}).
+		// Scheduled tasks: run with `example schedule:work` (or
+		// schedule:run from system cron).
+		WithSchedule(func(s *schedule.Schedule) {
 			s.Call(func() error { return nil }).Hourly().Description("example heartbeat")
 
-			// Housekeeping: only in production, only at night, and only
-			// on one instance when several run this schedule.
+			// Housekeeping: only in production, only at night, and only on
+			// one instance when several run this schedule.
 			s.Call(tasks.PruneStaleDrafts).
 				DailyAt("03:00").
 				Timezone("UTC").
@@ -77,59 +103,30 @@ func App(basePath ...string) *foundation.Application {
 				Description("prune stale drafts")
 
 			// A digest, dispatched to a worker rather than run inline.
-			s.Call(tasks.QueueWeeklyDigest(app)).
+			s.Call(tasks.QueueWeeklyDigest).
 				WeeklyOn(1, "08:00").
 				Description("queue the weekly digest")
-		},
-	})
-
-	// Database seeders: run with `example db:seed`.
-	app.Register(&providers.SeedServiceProvider{
-		Define: func(r *seed.Runner) {
+		}).
+		// Database seeders: run with `example db:seed`.
+		WithSeeders(func(r *seed.Runner) {
 			r.AddFunc("users", seeders.SeedUsers)
 			r.AddFunc("blog", seeders.SeedBlog)
-		},
-	})
-
-	app.Register(&providers.MigrationServiceProvider{
-		BeforeAllMigrations: m.BeforeAllMigrations,
-		Migrations: []migrations.Migration{
+		}).
+		BeforeMigrations(m.BeforeAllMigrations).
+		WithMigrations(
 			&m.CreateUsersTable{},
 			&m.CreateBlogTables{},
 			&m.AddRoleToUsers{},
 			// DO NOT DELETE: Add new migrations here
-		},
-	})
-
-	// Configure HTTP kernel for increased body limits (e.g., for PDF uploads)
-	kernelConfig := &http.KernelConfig{
-		AppName:           "Example App",
-		ServerHeader:      "Example",
-		BodyLimit:         100 * 1024 * 1024, // 100MB for large file uploads
-		ReadTimeout:       60 * time.Second,
-		WriteTimeout:      60 * time.Second,
-		EnablePrintRoutes: false,
-
-		// What has to run before the router matches. Carried on the
-		// config rather than registered against a kernel, because this
-		// application builds three of them - serve, the smoke test and
-		// the test harness - and a browser's forms working in one but
-		// not the others is worse than them not working at all.
-		PreRouting: routes.PreRouting(),
-	}
-	app.InstanceType(kernelConfig)
-
-	// Register console service provider
-	app.Register(&console.ConsoleServiceProvider{
-		AppName:    "example",
-		AppShort:   "Go-Genesys Example Application",
-		AppLong:    "A demonstration application showcasing the Go-Genesys framework features.",
-		Routes:     routes.Register,
-		Middleware: routes.GlobalMiddleware(app),
-		Commands: func(root *cobra.Command) {
-			root.AddCommand(appconsole.BlogStatsCommand(app).Cobra(app))
-		},
-	})
-
-	return app
+		).
+		// Queued work, so a worker can turn a payload back into its job.
+		WithJobs(&jobs.PublishPost{}, &jobs.WeeklyDigest{}).
+		// When a post goes live, queue the follow-up work rather than
+		// doing it in the request that published it. The listener's
+		// event type is checked by the compiler, not matched by name.
+		WithEvents(func(dispatcher *events.Dispatcher) {
+			events.Listen(dispatcher, listeners.QueuePublishing)
+		}).
+		WithCommands(appconsole.BlogStatsCommand()).
+		Create()
 }

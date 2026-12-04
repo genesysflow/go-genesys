@@ -18,15 +18,17 @@ type WeeklyDigest struct {
 	Since time.Time `json:"since"`
 }
 
-// JobName is the name the payload is registered under.
+// JobName pins the name the payload is stored under. Without it the job
+// would be stored under its type's name, which changes if the type is
+// moved or renamed - stranding any digest still waiting in a queue.
 func (j *WeeklyDigest) JobName() string { return "blog.weekly-digest" }
 
 // Handle builds and sends the digest.
 func (j *WeeklyDigest) Handle() error {
-	posts, err := database.Query[models.Post]().
-		WhereNotNull("published_at").
-		Where("published_at", ">=", j.Since).
-		OrderByDesc("published_at").
+	posts, err := models.Posts.Query().
+		WhereNotNull(models.Posts.PublishedAt).
+		Where(models.Posts.PublishedAt, ">=", j.Since).
+		OrderByDesc(models.Posts.PublishedAt).
 		Get()
 	if err != nil {
 		return fmt.Errorf("reading the week's posts: %w", err)

@@ -3,6 +3,7 @@ package commands
 import (
 	"bytes"
 	"fmt"
+	"github.com/genesysflow/go-genesys/database/modelgen"
 	"go/format"
 	"os"
 	"path/filepath"
@@ -227,6 +228,15 @@ func createModel(app contracts.Application, name string) error {
 	}
 
 	fmt.Printf("✓ Model created: %s\n", path)
+
+	// The new model's descriptor - models.Widgets.Query(),
+	// models.Widgets.Name - beside the others. A problem in another model
+	// is that model's to fix, and does not undo this one.
+	if err := modelgen.Write(dir); err != nil {
+		fmt.Printf("! Table descriptors not updated: %v\n  Fix it, then run `genesys models`.\n", err)
+		return nil
+	}
+	fmt.Printf("✓ Table descriptors updated: %s\n", filepath.Join(dir, modelgen.FileName))
 	return nil
 }
 

@@ -19,7 +19,7 @@ const statsCacheKey = "blog:stats"
 
 // BlogStatsCommand prints what the blog holds. It shows the command
 // base: arguments, options, a table, a confirmation and cached work.
-func BlogStatsCommand(app contracts.Application) *cli.Command {
+func BlogStatsCommand() *cli.Command {
 	return &cli.Command{
 		Name:        "blog:stats",
 		Description: "Show how many posts, comments and authors the blog holds",
@@ -83,12 +83,12 @@ func blogStats(app contracts.Application, since string) (stats, error) {
 		}
 
 		posts := database.Query[models.Post]()
-		published := database.Query[models.Post]().WhereNotNull("published_at")
+		published := models.Posts.Query().WhereNotNull(models.Posts.PublishedAt)
 		if since != "" {
 			if _, err := time.Parse("2006-01-02", since); err != nil {
 				return stats{}, fmt.Errorf("blog:stats: --since must be YYYY-MM-DD: %w", err)
 			}
-			published = published.Where("published_at", ">=", since)
+			published = published.Where(models.Posts.PublishedAt, ">=", since)
 		}
 
 		total, err := posts.Count()

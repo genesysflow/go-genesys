@@ -1,11 +1,13 @@
 package validation
 
 import (
+	"encoding/hex"
 	"reflect"
 	"regexp"
 	"strings"
 
 	"github.com/genesysflow/go-genesys/query"
+	"github.com/genesysflow/go-genesys/validation/rule"
 	"github.com/go-playground/validator/v10"
 )
 
@@ -130,6 +132,16 @@ func parseDatabaseParam(param string) (table, column, ignore, idColumn string, o
 	idColumn = "id"
 	if len(parts) >= 3 {
 		ignore = parts[2]
+		// A typed rule hex-encodes the ignored value, which comes from
+		// the request and may hold the very separators the rule is
+		// split on.
+		if encoded, isHex := strings.CutPrefix(ignore, rule.HexPrefix); isHex {
+			decoded, err := hex.DecodeString(encoded)
+			if err != nil {
+				return "", "", "", "", false
+			}
+			ignore = string(decoded)
+		}
 	}
 	if len(parts) == 4 {
 		idColumn = parts[3]

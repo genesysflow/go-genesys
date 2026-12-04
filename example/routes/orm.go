@@ -9,32 +9,12 @@ import (
 	"github.com/genesysflow/go-genesys/http"
 )
 
-// ORM registers routes demonstrating the framework ORM, form requests,
-// pagination, route-model binding, caching, and views.
-func ORM(r *http.Router) {
-	r.Group("/api/v2", func(api *http.Router) {
-		api.GET("/users", listUsersORM).Name("api.v2.users.index")
-		api.POST("/users", createUserORM).Name("api.v2.users.store")
-		api.GET("/users/:user", showUserORM).Name("api.v2.users.show")
-		api.DELETE("/users/:user", deleteUserORM).Name("api.v2.users.destroy")
-		api.GET("/stats", statsORM).Name("api.v2.stats")
-	})
-
-	// Server-rendered view (requires the ViewServiceProvider).
-	r.GET("/welcome", func(ctx *http.Context) error {
-		return ctx.View("welcome", map[string]any{
-			"title": "Go-Genesys",
-			"now":   time.Now().Format(time.RFC1123),
-		})
-	}).Name("welcome")
-}
-
 // listUsersORM demonstrates typed queries with Laravel-style pagination:
 // GET /api/v2/users?page=2&per_page=10&search=ali
 func listUsersORM(ctx *http.Context) error {
-	query := database.Query[models.User]().OrderBy("id")
+	query := models.Users.Query().OrderBy(models.Users.ID)
 	if search := ctx.Query("search"); search != "" {
-		query.Where("name", "like", "%"+search+"%")
+		query.Where(models.Users.Name, "like", "%"+search+"%")
 	}
 
 	page, err := query.Paginate(ctx.QueryInt("page", 1), ctx.QueryInt("per_page", 15))

@@ -4,9 +4,12 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/genesysflow/go-genesys/auth"
 	"github.com/genesysflow/go-genesys/database"
 	"github.com/genesysflow/go-genesys/events"
+	appevents "github.com/genesysflow/go-genesys/example/app/events"
 	"github.com/genesysflow/go-genesys/example/app/models"
+	"github.com/genesysflow/go-genesys/example/app/policies"
 	"github.com/genesysflow/go-genesys/http"
 	"github.com/genesysflow/go-genesys/query"
 	"github.com/genesysflow/go-genesys/queue"
@@ -26,17 +29,17 @@ type Controller struct {
 func (c *Controller) Index(ctx *http.Context) error {
 	tag := ctx.Query("tag")
 
-	posts := database.Query[models.Post]().
-		WhereNotNull("published_at").
-		With("Author", "Tags").
-		WithCount("Comments").
-		Latest("published_at")
+	posts := models.Posts.Query().
+		WhereNotNull(models.Posts.PublishedAt).
+		With(models.Posts.Author, models.Posts.Tags).
+		WithCount(models.Posts.Comments).
+		Latest(models.Posts.PublishedAt)
 
 	// Filtered through the relation rather than a join written here, so
 	// the pivot stays the tag relation's business.
 	if tag != "" {
-		posts = posts.WhereHas("Tags", func(tags *query.Builder) {
-			tags.Where("slug", tag)
+		posts = posts.WhereHas(models.Posts.Tags, func(tags *query.Builder) {
+			tags.Where(models.Tags.Slug, tag)
 		})
 	}
 
@@ -47,7 +50,7 @@ func (c *Controller) Index(ctx *http.Context) error {
 
 	// The filter bar is chrome. Failing to list the tags is no reason to
 	// refuse the reader the posts, so an error leaves the bar empty.
-	tags, err := database.Query[models.Tag]().OrderBy("name").Get()
+	tags, err := models.Tags.Query().OrderBy(models.Tags.Name).Get()
 	if err != nil {
 		tags = []models.Tag{}
 	}
@@ -65,13 +68,13 @@ func (c *Controller) Index(ctx *http.Context) error {
 
 // Show renders one post with its comments.
 func (c *Controller) Show(ctx *http.Context) error {
-	post, err := http.BindModelBy[models.Post](ctx, "post", "slug")
+	post, err := http.BindModelBy[models.Post](ctx, "post", models.Posts.Slug)
 	if err != nil {
 		return err
 	}
 
 	// A draft is nobody's business but its author's and the editors'.
-	if err := ctx.Authorize("view", post); err != nil {
+	if err := auth.Ensure(ctx, (*policies.PostPolicy).View, post); err != nil {
 		return err
 	}
 
@@ -79,12 +82,12 @@ func (c *Controller) Show(ctx *http.Context) error {
 	// the tags would be empty without this. A relation that fails to
 	// load is missing chrome, not a missing page, so the error is
 	// deliberately not returned.
-	_ = database.Load(post, "Author", "Tags")
+	_ = database.Load(post, models.Posts.Author, models.Posts.Tags)
 
-	comments, err := database.Query[models.Comment]().
-		Where("post_id", post.ID).
-		With("Author").
-		OrderBy("id").
+	comments, err := models.Comments.Query().
+		Where(models.Comments.PostID, post.ID).
+		With(models.Comments.Author).
+		OrderBy(models.Comments.ID).
 		Get()
 	if err != nil {
 		return err
@@ -102,14 +105,14 @@ func (c *Controller) Show(ctx *http.Context) error {
 func (c *Controller) Drafts(ctx *http.Context) error {
 	user := models.CurrentUser(ctx)
 
-	drafts := database.Query[models.Post]().
-		WhereNull("published_at").
-		With("Author").
-		Latest("updated_at")
+	drafts := models.Posts.Query().
+		WhereNull(models.Posts.PublishedAt).
+		With(models.Posts.Author).
+		Latest(models.Posts.UpdatedAt)
 
 	// An author sees their own; an editor sees the whole desk.
 	if !user.IsEditor() {
-		drafts = drafts.Where("author_id", user.ID)
+		drafts = drafts.Where(models.Posts.AuthorID, user.ID)
 	}
 
 	posts, err := drafts.Get()
@@ -156,7 +159,7 @@ func (c *Controller) Store(ctx *http.Context) error {
 
 // Edit renders the edit form for a post the caller may change.
 func (c *Controller) Edit(ctx *http.Context) error {
-	post, err := http.BindModelBy[models.Post](ctx, "post", "slug")
+	post, err := http.BindModelBy[models.Post](ctx, "post", models.Posts.Slug)
 	if err != nil {
 		return err
 	}
@@ -166,7 +169,7 @@ func (c *Controller) Edit(ctx *http.Context) error {
 
 // Update saves an edit.
 func (c *Controller) Update(ctx *http.Context) error {
-	post, err := http.BindModelBy[models.Post](ctx, "post", "slug")
+	post, err := http.BindModelBy[models.Post](ctx, "post", models.Posts.Slug)
 	if err != nil {
 		return err
 	}
@@ -193,7 +196,7 @@ func (c *Controller) Update(ctx *http.Context) error {
 
 // Destroy soft-deletes a post.
 func (c *Controller) Destroy(ctx *http.Context) error {
-	post, err := http.BindModelBy[models.Post](ctx, "post", "slug")
+	post, err := http.BindModelBy[models.Post](ctx, "post", models.Posts.Slug)
 	if err != nil {
 		return err
 	}
@@ -208,7 +211,7 @@ func (c *Controller) Destroy(ctx *http.Context) error {
 // Publish queues the publishing work and announces it. The response
 // returns immediately; the worker does the rest.
 func (c *Controller) Publish(ctx *http.Context) error {
-	post, err := http.BindModelBy[models.Post](ctx, "post", "slug")
+	post, err := http.BindModelBy[models.Post](ctx, "post", models.Posts.Slug)
 	if err != nil {
 		return err
 	}
@@ -220,7 +223,7 @@ func (c *Controller) Publish(ctx *http.Context) error {
 	}
 
 	if c.Events != nil {
-		if err := c.Events.Dispatch(PostPublished{PostID: post.ID, Title: post.Title}); err != nil {
+		if err := events.Emit(c.Events, &appevents.PostPublished{PostID: post.ID, Title: post.Title}); err != nil {
 			return err
 		}
 	}
@@ -232,7 +235,7 @@ func (c *Controller) Publish(ctx *http.Context) error {
 
 // Comment stores a reply to a post.
 func (c *Controller) Comment(ctx *http.Context) error {
-	post, err := http.BindModelBy[models.Post](ctx, "post", "slug")
+	post, err := http.BindModelBy[models.Post](ctx, "post", models.Posts.Slug)
 	if err != nil {
 		return err
 	}
@@ -254,16 +257,3 @@ func (c *Controller) Comment(ctx *http.Context) error {
 
 	return ctx.Back("/").With("status", "Comment posted.").Send()
 }
-
-// PostPublished is dispatched when a post goes live.
-type PostPublished struct {
-	PostID int64
-	Title  string
-}
-
-// Name identifies the event to listeners.
-func (e PostPublished) Name() string { return "post.published" }
-
-// PostIdentifier lets a listener read the post's id without importing
-// this package.
-func (e PostPublished) PostIdentifier() int64 { return e.PostID }

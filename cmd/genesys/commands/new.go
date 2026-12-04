@@ -109,7 +109,6 @@ func createProject(name, moduleName string) error {
 		"bootstrap/app.go":                      "bootstrap_app.go.tmpl",
 		"app/providers/app_service_provider.go": "app_service_provider.go.tmpl",
 		"database/migrations/migrations.go":     "migrations.go.tmpl",
-		"routes/routes.go":                      "routes.go.tmpl",
 		"routes/web.go":                         "routes_web.go.tmpl",
 		"routes/api.go":                         "routes_api.go.tmpl",
 		".env":                                  "env.tmpl",

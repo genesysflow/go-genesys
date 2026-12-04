@@ -4,6 +4,7 @@ import (
 	genesysauth "github.com/genesysflow/go-genesys/auth"
 	"github.com/genesysflow/go-genesys/database"
 	"github.com/genesysflow/go-genesys/example/app/models"
+	"github.com/genesysflow/go-genesys/example/app/policies"
 	"github.com/genesysflow/go-genesys/http"
 )
 
@@ -16,11 +17,11 @@ type API struct {
 
 // Index returns published posts, paginated.
 func (a *API) Index(ctx *http.Context) error {
-	page, err := database.Query[models.Post]().
-		WhereNotNull("published_at").
-		With("Author", "Tags").
-		WithCount("Comments").
-		Latest("published_at").
+	page, err := models.Posts.Query().
+		WhereNotNull(models.Posts.PublishedAt).
+		With(models.Posts.Author, models.Posts.Tags).
+		WithCount(models.Posts.Comments).
+		Latest(models.Posts.PublishedAt).
 		Paginate(ctx.QueryInt("page", 1), 15)
 	if err != nil {
 		return err
@@ -38,11 +39,11 @@ func (a *API) Index(ctx *http.Context) error {
 
 // Show returns one post by slug.
 func (a *API) Show(ctx *http.Context) error {
-	post, err := http.BindModelBy[models.Post](ctx, "post", "slug")
+	post, err := http.BindModelBy[models.Post](ctx, "post", models.Posts.Slug)
 	if err != nil {
 		return err
 	}
-	if err := ctx.Authorize("view", post); err != nil {
+	if err := genesysauth.Ensure(ctx, (*policies.PostPolicy).View, post); err != nil {
 		return err
 	}
 

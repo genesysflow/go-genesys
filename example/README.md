@@ -65,10 +65,21 @@ Four models, in `app/models`:
 
 ## Where each thing lives
 
-**Routing and HTTP** — `routes/blog.go` registers everything: the
-scaffolded authentication flow, the HTML pages, and a JSON API under
-`/api/blog`. Each writing route carries the policy that governs it, so
-the handler never runs for a caller who may not.
+**Bootstrapping** — `bootstrap/app.go` configures the whole application
+with `genesys.Configure(...)`, the way Laravel 11's `bootstrap/app.php`
+does: providers, the user model, route files, middleware, server
+settings, schedule, seeders, migrations and commands, in one chain.
+`main.go` is one line: `genesys.Run(bootstrap.App())`.
+
+**Routing and HTTP** — `routes/web.go` holds the site: the scaffolded
+authentication flow and the HTML pages, in the web middleware group.
+`routes/api.go` holds the JSON APIs, mounted under `/api` - the SQLC and
+ORM user APIs and the token-authenticated blog API at `/api/blog`. Routes
+are written Laravel's way (`r.Get("/posts/{post}", ...)`,
+`r.Prefix("/blog").Name("api.").Middleware(...).Group(...)`), and each
+writing route carries the policy that governs it, so the handler never
+runs for a caller who may not. `routes/services.go` resolves what they
+authenticate and authorize with.
 
 **Browser verbs** — a form can only be submitted as GET or POST, so the
 Edit and Delete buttons declare their real verb in a hidden `_method`
@@ -76,7 +87,7 @@ field and `middleware.MethodOverride` rewrites the request before the
 router matches it. It runs on `KernelConfig.PreRouting` rather than in
 the middleware stack, because by the time a `MiddlewareFunc` runs the
 route has already been chosen - a 405 would already be the answer.
-`routes/routes.go` registers it, and the tests drive those buttons the
+`bootstrap/app.go` registers it, and the tests drive those buttons the
 way a browser does rather than sending the verb directly.
 
 **Form requests** — `app/http/blog/requests.go` uses the whole
@@ -97,7 +108,7 @@ everything, so no policy has to know about the role.
 
 **Authentication** — the scaffolding `make:auth` generates, in
 `app/http/auth`, wired to this application's user model in
-`routes/blog.go`: registration greets the new author, and the password
+`routes/services.go`: registration greets the new author, and the password
 reset mails a link and writes the new password. Sessions for the site;
 personal access tokens for the API, issued from `/api-tokens` and
 checked with `RequireAbility`. `app/models/current_user.go` holds the
@@ -129,7 +140,7 @@ component, so its markup lives in one place. Each page also writes its
 own `<aside class="spec">` rail, by hand: nothing generates it, so a
 wrong annotation is a wrong page rather than a stale cache.
 
-**Assets** — `public/`, mounted at `/assets` in `routes/routes.go` from
+**Assets** — `public/`, mounted at `/assets` in `routes/web.go` from
 `app.BasePath()` rather than the working directory, because the tests
 run from `tests/`. One hand-written stylesheet and one small script; no
 build step, no CDN, nothing fetched at runtime.

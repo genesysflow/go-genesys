@@ -171,8 +171,10 @@ func CORS(config ...CORSConfig) http.MiddlewareFunc {
 			}
 		}
 
-		// Handle preflight
-		if ctx.Method() == "OPTIONS" {
+		// Answer a preflight - an OPTIONS request carrying Origin and
+		// Access-Control-Request-Method - here. Any other OPTIONS request
+		// is the application's to answer.
+		if ctx.Method() == "OPTIONS" && origin != "" && ctx.Request().Header("Access-Control-Request-Method") != "" {
 			return ctx.NoContent()
 		}
 

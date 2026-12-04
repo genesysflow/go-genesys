@@ -10,6 +10,11 @@ import (
 // URL method.
 type URLGenerator func(name string, params ...map[string]any) string
 
+// RouteResolver resolves a named route to a path, reporting a name no
+// route carries, or a parameter left out, as an error - the router's
+// URLFor.
+type RouteResolver func(name string, params ...map[string]any) (string, error)
+
 // ConfigResolver reads an application configuration value.
 type ConfigResolver func(key string) any
 
@@ -27,6 +32,16 @@ func (m *Manager) SetURLGenerator(fn URLGenerator) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.urls = fn
+}
+
+// SetRouteResolver wires the `route` helper to a resolver that can fail,
+// so a template naming a route that does not exist stops rendering with
+// an error instead of printing an empty link. It takes precedence over
+// SetURLGenerator.
+func (m *Manager) SetRouteResolver(fn RouteResolver) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.routes = fn
 }
 
 // SetBaseURL sets the application URL the `url` and `asset` helpers build
@@ -57,14 +72,18 @@ func (m *Manager) SetTranslator(fn TranslatorFunc) {
 // templates are parsed.
 func (m *Manager) helperFuncs() template.FuncMap {
 	return template.FuncMap{
-		"route": func(name string, params ...map[string]any) string {
+		"route": func(name string, params ...map[string]any) (string, error) {
 			m.mu.RLock()
-			generate := m.urls
+			resolve, generate := m.routes, m.urls
 			m.mu.RUnlock()
-			if generate == nil {
-				return ""
+			switch {
+			case resolve != nil:
+				return resolve(name, params...)
+			case generate != nil:
+				return generate(name, params...), nil
+			default:
+				return "", nil
 			}
-			return generate(name, params...)
 		},
 
 		"url": func(path string) string {

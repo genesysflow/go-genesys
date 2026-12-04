@@ -122,9 +122,9 @@ func (c *Context) RedirectToRoute(name string, params ...map[string]any) *Redire
 		return r
 	}
 
-	target := router.URL(name, params...)
-	if target == "" {
-		r.err = fmt.Errorf("redirect: route %q is not defined", name)
+	target, err := router.URLFor(name, params...)
+	if err != nil {
+		r.err = fmt.Errorf("redirect: %w", err)
 		return r
 	}
 

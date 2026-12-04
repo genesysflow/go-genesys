@@ -95,6 +95,39 @@ adults, err := database.Query[User]().
 page, err := database.Query[User]().Latest().Paginate(1, 15) // typed paginator
 ```
 
+## Table descriptors
+
+Column and relation names are strings: `Where("slug", ...)`,
+`With("Author")`. `genesys models` generates, beside your models, a
+descriptor for each one that names them as fields instead:
+
+```go
+post, err := models.Posts.Query().
+    Where(models.Posts.Slug, slug).
+    With(models.Posts.Author, models.Posts.Tags).
+    First()
+
+_ = database.Load(post, models.Posts.Comments)
+```
+
+A renamed or removed field is then a compile error wherever it was
+used. `models.Posts.Query()` is `database.Query[models.Post]()`,
+`models.Posts.TableName()` the table, and building the descriptor
+checks the model's `rel` and `db` tags as the program starts - an
+unknown relation kind or cast panics then, not on the first query that
+loads it.
+
+```bash
+genesys models              # writes app/models/tables_gen.go
+genesys models --check      # fails if it is out of date, for CI
+```
+
+`make:model` regenerates the file. The models are read from source,
+not compiled, so it can be regenerated after a change that broke the old
+descriptors. Add `//go:generate genesys models .` to the models package
+to regenerate with `go generate`, and a test that calls
+`modelgen.Check("app/models")` to fail while it is stale.
+
 ## Transactions
 
 ```go

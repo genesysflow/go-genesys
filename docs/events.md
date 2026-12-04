@@ -24,6 +24,15 @@ Custom names are supported by implementing `events.Event`:
 func (e *OrderShipped) Name() string { return "orders.shipped" }
 ```
 
+With `genesys.Configure`, listeners are registered in one place - the
+`EventServiceProvider` of a Laravel application:
+
+```go
+genesys.Configure().WithEvents(func(dispatcher *events.Dispatcher) {
+    events.Listen(dispatcher, listeners.QueuePublishing) // func(*events.PostPublished) error
+})
+```
+
 ## Name-based API
 
 ```go

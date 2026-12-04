@@ -33,6 +33,22 @@ type ProvidesRules interface {
 	Rules() map[string]string
 }
 
+// ProvidesTypedRules supplies rules as values rather than strings - each
+// field named by pointer, each rule a function the compiler checks:
+//
+//	func (r *StorePostRequest) Rules() validation.Rules {
+//	    return validation.Rules{
+//	        validation.Field(&r.Title, rule.Required(), rule.Between(3, 120)),
+//	    }
+//	}
+//
+// They check the bound fields as they stand after PrepareForValidation -
+// the values the handler receives - and fail with the same messages a
+// struct tag would.
+type ProvidesTypedRules interface {
+	Rules() validation.Rules
+}
+
 // ProvidesMessages overrides the message for a field/rule pair, keyed
 // "<field>.<rule>" (e.g. "email.required").
 type ProvidesMessages interface {
@@ -71,8 +87,8 @@ type ValidatesAfter interface {
 //
 // JSON bodies, form bodies, and (for GET/HEAD/DELETE) query strings are
 // bound based on the request. T may implement PreparesForValidation,
-// AuthorizesRequest, ProvidesRules, ProvidesMessages, ProvidesAttributes,
-// and ValidatesAfter to take part in the lifecycle.
+// AuthorizesRequest, ProvidesRules or ProvidesTypedRules, ProvidesMessages,
+// ProvidesAttributes, and ValidatesAfter to take part in the lifecycle.
 //
 // Validation failures return an *errors.ValidationError, which the
 // framework renders as a 422 with per-field messages for API clients and
@@ -109,6 +125,12 @@ func ValidateRequest[T any](ctx *Context) (*T, error) {
 	if ruled, ok := any(req).(ProvidesRules); ok {
 		if rules := ruled.Rules(); len(rules) > 0 {
 			mergeFailures(&failures, validator.ValidateMap(preparedInput(ctx, req), rules).Messages())
+		}
+	}
+
+	if typed, ok := any(req).(ProvidesTypedRules); ok {
+		if rules := typed.Rules(); len(rules) > 0 {
+			mergeFailures(&failures, validator.ValidateRules(req, rules).Messages())
 		}
 	}
 
