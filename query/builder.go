@@ -662,13 +662,17 @@ func ScanRows(rows *sql.Rows) ([]map[string]any, error) {
 		return nil, err
 	}
 
+	// One scan buffer serves every row: Scan overwrites each destination,
+	// and database/sql hands *any destinations their own copy of the
+	// driver's bytes, so no row's values alias the next row's.
+	values := make([]any, len(columns))
+	pointers := make([]any, len(columns))
+	for i := range values {
+		pointers[i] = &values[i]
+	}
+
 	var results []map[string]any
 	for rows.Next() {
-		values := make([]any, len(columns))
-		pointers := make([]any, len(columns))
-		for i := range values {
-			pointers[i] = &values[i]
-		}
 		if err := rows.Scan(pointers...); err != nil {
 			return nil, err
 		}
