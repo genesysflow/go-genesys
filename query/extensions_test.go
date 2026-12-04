@@ -95,6 +95,11 @@ func TestUnionPlaceholdersOnMySQLAndSQLite(t *testing.T) {
 		assert.NotContains(t, sqlStr, "$", driver)
 		assert.Equal(t, 4, strings.Count(sqlStr, "?"), driver)
 		assert.Equal(t, []any{"a", "x", 1, 2}, bindings, driver)
+
+		// Literal text that looks like a placeholder is not one.
+		tagged := query.New(driver, nil).Table("archived").SelectRaw("'$1' AS tag")
+		sqlStr, _ = query.New(driver, nil).Table("items").SelectRaw("'x' AS tag").Union(tagged).ToSQL()
+		assert.Contains(t, sqlStr, "'$1' AS tag", driver)
 	}
 }
 

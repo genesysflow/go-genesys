@@ -169,3 +169,27 @@ func TestTouch(t *testing.T) {
 	assert.False(t, loaded.UpdatedAt.Before(before), "updated_at bumped to now")
 	assert.Equal(t, u.UpdatedAt.UTC(), loaded.UpdatedAt.UTC(), "struct field matches the row")
 }
+
+// StampText reads the users table with updated_at as text.
+type StampText struct {
+	database.Model
+	UpdatedAt string `db:"updated_at"`
+}
+
+func (StampText) TableName() string { return "users" }
+
+// A Model copied out of a fetched model carries that model's snapshot. If
+// the snapshot's updated_at cannot hold a time, Touch keeps the synced
+// state as a map instead of panicking after the row is already written.
+func TestTouchThroughAModelCopiedFromAnotherType(t *testing.T) {
+	setupORM(t)
+	u := &User{Name: "T", Email: "t@x.io"}
+	require.NoError(t, database.Create(u))
+
+	text, err := database.Find[StampText](u.ID)
+	require.NoError(t, err)
+	copied := &User{Model: text.Model, Name: "T", Email: "t@x.io"}
+
+	require.NotPanics(t, func() { require.NoError(t, database.Touch(copied)) })
+	assert.Equal(t, copied.UpdatedAt, database.GetOriginal(copied)["updated_at"])
+}

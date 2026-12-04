@@ -106,7 +106,13 @@ func Touch[T any](model *T, scope ...*TxScope) error {
 	// state takes it too - in whichever form the model keeps it.
 	if holder, ok := any(model).(originalHolder); ok {
 		if pristine := holder.getPristine(); pristine != nil {
-			setPristineColumn(pristine, "updated_at", now)
+			if !setPristineColumn(pristine, "updated_at", now) {
+				// The copy cannot take it: keep the synced state as a
+				// map instead, which can.
+				original := holder.getOriginal()
+				original["updated_at"] = now
+				holder.setOriginal(original)
+			}
 		} else if original := holder.getOriginal(); original != nil {
 			original["updated_at"] = now
 		}

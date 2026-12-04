@@ -264,14 +264,19 @@ func (g *Grammar) CompileSelect(b *Builder) (string, []any) {
 		} else {
 			sb.WriteString(" UNION ")
 		}
-		// The union part is compiled with its own numbering; only
-		// PostgreSQL numbers placeholders, so only there are they
-		// renumbered to follow the bindings already written. The other
-		// drivers take plain ? placeholders, and MySQL rejects $N.
+		// The union part is compiled with its own numbering. SQL compiled
+		// for PostgreSQL has its $N turned back into ?, and only on
+		// PostgreSQL are the ? renumbered to follow the bindings already
+		// written; the other drivers take plain ? (MySQL rejects $N). SQL
+		// that already uses ? is left as it is, so literal text such as
+		// '$1' in it survives.
+		if u.builder.grammar.postgres {
+			unionSQL = neutralizePlaceholders(unionSQL)
+		}
 		if g.postgres {
-			g.renumberTo(&sb, neutralizePlaceholders(unionSQL), len(bindings))
+			g.renumberTo(&sb, unionSQL, len(bindings))
 		} else {
-			sb.WriteString(neutralizePlaceholders(unionSQL))
+			sb.WriteString(unionSQL)
 		}
 		bindings = append(bindings, unionBindings...)
 	}

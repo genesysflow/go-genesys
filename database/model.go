@@ -69,15 +69,25 @@ func (m *Model) setPristine(snapshot any)          { m.original, m.pristine = ni
 // setPristineColumn sets one column on a pristine copy, finding it by
 // name in the copy's own type: the Model holding the copy may have been
 // reached through a different type (&user.Model, or a Model copied into
-// another struct), whose field indexes would not fit it.
-func setPristineColumn(pristine any, column string, value any) {
+// another struct), whose field indexes would not fit it. It reports
+// false, changing nothing, when the copy has no such column or its field
+// cannot hold the value.
+func setPristineColumn(pristine any, column string, value any) bool {
 	meta, err := metaFor(reflect.TypeOf(pristine))
 	if err != nil {
-		return
+		return false
 	}
-	if f, ok := meta.byCol[column]; ok {
-		reflect.ValueOf(pristine).Elem().FieldByIndex(f.index).Set(reflect.ValueOf(value))
+	f, ok := meta.byCol[column]
+	if !ok {
+		return false
 	}
+	field := reflect.ValueOf(pristine).Elem().FieldByIndex(f.index)
+	v := reflect.ValueOf(value)
+	if !v.Type().AssignableTo(field.Type()) {
+		return false
+	}
+	field.Set(v)
+	return true
 }
 
 // ServerOwned is implemented by *Model and promoted to every model that
