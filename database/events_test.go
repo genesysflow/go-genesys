@@ -195,9 +195,18 @@ func TestDirtyTrackingOnFetchedModels(t *testing.T) {
 	assert.False(t, database.IsDirty(fetched), "clean after update")
 	assert.Equal(t, 41, database.GetOriginal(fetched)["age"])
 
-	// A replica of a fetched model is a new row with no history.
 	again, err := database.Find[User](user.ID)
 	require.NoError(t, err)
+
+	// Asked through the embedded Model, the copy (of a User) is compared
+	// by column name, not with Model's field indexes.
+	assert.False(t, database.IsDirty(&again.Model), "the embedded Model of a clean user is clean")
+	assert.Equal(t, 41, database.GetOriginal(&again.Model)["age"])
+	again.ID++
+	assert.Equal(t, map[string]any{"id": again.ID}, database.GetDirty(&again.Model))
+	again.ID--
+
+	// A replica of a fetched model is a new row with no history.
 	replica := database.Replicate(again)
 	assert.Nil(t, database.GetOriginal(replica))
 	assert.True(t, database.IsDirty(replica))

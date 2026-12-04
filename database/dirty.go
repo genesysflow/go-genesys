@@ -35,8 +35,13 @@ func GetDirty[T any](model *T) map[string]any {
 	if err != nil {
 		return nil
 	}
+	// The copy is compared field by field only when it is of the model's
+	// own type. Asked through another type - &user.Model, or a Model
+	// copied into a different struct - the comparison goes by column
+	// name, through the map GetOriginal builds from the copy.
 	if holder, ok := any(model).(originalHolder); ok {
-		if pristine := holder.getPristine(); pristine != nil {
+		if pristine := holder.getPristine(); pristine != nil &&
+			reflect.TypeOf(pristine).Elem() == reflect.TypeOf(model).Elem() {
 			return meta.dirtyAgainst(reflect.ValueOf(pristine).Elem(), reflect.ValueOf(model).Elem())
 		}
 	}

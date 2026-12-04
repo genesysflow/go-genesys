@@ -106,7 +106,7 @@ func Touch[T any](model *T, scope ...*TxScope) error {
 	// state takes it too - in whichever form the model keeps it.
 	if holder, ok := any(model).(originalHolder); ok {
 		if pristine := holder.getPristine(); pristine != nil {
-			reflect.ValueOf(pristine).Elem().FieldByIndex(updatedField.index).Set(reflect.ValueOf(now))
+			setPristineColumn(pristine, "updated_at", now)
 		} else if original := holder.getOriginal(); original != nil {
 			original["updated_at"] = now
 		}

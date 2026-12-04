@@ -81,7 +81,7 @@ type Builder struct {
 func New(driver string, executor Executor) *Builder {
 	return &Builder{
 		executor: executor,
-		grammar:  NewGrammar(driver),
+		grammar:  grammarFor(driver),
 		limit:    -1,
 	}
 }

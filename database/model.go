@@ -66,6 +66,20 @@ func (m *Model) setOriginal(values map[string]any) { m.original, m.pristine = va
 func (m *Model) getPristine() any                  { return m.pristine }
 func (m *Model) setPristine(snapshot any)          { m.original, m.pristine = nil, snapshot }
 
+// setPristineColumn sets one column on a pristine copy, finding it by
+// name in the copy's own type: the Model holding the copy may have been
+// reached through a different type (&user.Model, or a Model copied into
+// another struct), whose field indexes would not fit it.
+func setPristineColumn(pristine any, column string, value any) {
+	meta, err := metaFor(reflect.TypeOf(pristine))
+	if err != nil {
+		return
+	}
+	if f, ok := meta.byCol[column]; ok {
+		reflect.ValueOf(pristine).Elem().FieldByIndex(f.index).Set(reflect.ValueOf(value))
+	}
+}
+
 // ServerOwned is implemented by *Model and promoted to every model that
 // embeds it. It marks the columns the database owns - the primary key
 // and the timestamps - which a request must never be able to choose.
@@ -219,6 +233,7 @@ func collectFields(t reflect.Type, parentIndex []int, meta *modelMeta) {
 		if existing, exists := findField(meta, column); exists {
 			if len(index) < len(existing.index) {
 				existing.index = index
+				existing.assign = assignKindFor(field.Type) // the winner's type, not the shadowed one's
 			}
 			continue
 		}

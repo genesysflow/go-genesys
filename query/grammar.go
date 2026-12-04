@@ -16,30 +16,40 @@ type Grammar struct {
 	postgres bool // $N placeholders rather than ?
 }
 
-// Shared grammars for the common drivers. A Grammar is never changed after
-// it is made, so every builder can use the same one.
-var (
-	sqliteGrammar   = &Grammar{driver: "sqlite"}
-	mysqlGrammar    = &Grammar{driver: "mysql"}
-	postgresGrammar = &Grammar{driver: "pgsql", postgres: true}
-)
-
 // NewGrammar creates a grammar for the given driver name
 // (pgsql/postgres/postgresql, mysql, sqlite/sqlite3).
 func NewGrammar(driver string) *Grammar {
+	if driver == "mariadb" {
+		driver = "mysql" // MariaDB speaks the MySQL dialect
+	}
+	switch driver {
+	case "pgsql", "postgres", "postgresql":
+		return &Grammar{driver: driver, postgres: true}
+	}
+	return &Grammar{driver: driver}
+}
+
+// Grammars shared by the builders New makes for the common drivers, so a
+// query does not allocate one. They stay inside the package: NewGrammar
+// hands out its own, since a caller holding one of these could overwrite
+// it through the pointer and change every builder's SQL.
+var (
+	sqliteGrammar   = NewGrammar("sqlite")
+	mysqlGrammar    = NewGrammar("mysql")
+	postgresGrammar = NewGrammar("pgsql")
+)
+
+// grammarFor returns the shared grammar for a common driver, or a new one.
+func grammarFor(driver string) *Grammar {
 	switch driver {
 	case "sqlite":
 		return sqliteGrammar
-	case "mysql", "mariadb": // MariaDB speaks the MySQL dialect
+	case "mysql", "mariadb":
 		return mysqlGrammar
 	case "pgsql":
 		return postgresGrammar
 	}
-	switch driver {
-	case "postgres", "postgresql":
-		return &Grammar{driver: driver, postgres: true}
-	}
-	return &Grammar{driver: driver}
+	return NewGrammar(driver)
 }
 
 // Driver returns the driver name the grammar compiles for.
