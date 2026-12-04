@@ -5,6 +5,8 @@ All notable changes to Go-Genesys are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-04
+
 ### Added
 
 - **`genesys.Configure()`, a Laravel 11-style application builder.** A
