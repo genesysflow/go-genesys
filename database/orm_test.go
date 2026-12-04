@@ -149,3 +149,34 @@ func TestTimestampsRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, found.CreatedAt.After(before), "created_at should round-trip through the driver")
 }
+
+// ScoreBase and ShadowedScore model an outer field overriding an embedded
+// column with a different type.
+type ScoreBase struct {
+	Score int64 `db:"score"`
+}
+
+type ShadowedScore struct {
+	database.Model
+	ScoreBase
+	Score float64 `db:"score"`
+}
+
+// The outer field wins a shadowed column, and the value must be set by
+// its type, not the embedded field's: an int64 column read into the outer
+// float64 used to take the int path and panic.
+func TestShadowedColumnScansIntoTheOuterFieldsType(t *testing.T) {
+	setupORM(t)
+	_, err := database.Default().Statement(`CREATE TABLE shadowed_scores (
+		id INTEGER PRIMARY KEY AUTOINCREMENT, score INTEGER NOT NULL,
+		created_at TIMESTAMP, updated_at TIMESTAMP)`)
+	require.NoError(t, err)
+	_, err = database.Default().Statement(`INSERT INTO shadowed_scores (score) VALUES (3)`)
+	require.NoError(t, err)
+
+	rows, err := database.All[ShadowedScore]()
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, 3.0, rows[0].Score)
+	assert.Zero(t, rows[0].ScoreBase.Score)
+}

@@ -11,28 +11,49 @@ import (
 // Request.Get/Set.
 //
 // It is safe for concurrent use, since a handler may hand the context to
-// goroutines it starts, and its map is only allocated on the first Set:
-// most requests never store anything, and a sync.Map - what this
-// replaced - paid for its internal structure on every request whether it
-// was used or not.
+// goroutines it starts. Nothing is allocated until the first Set: most
+// requests never store anything. A request that does typically stores a
+// handful of values - a request ID, the user - so they go in a slice
+// searched in order: one allocation where a map cost three and over 300
+// bytes, and quicker to search than to hash at these sizes.
+//
+// A plain mutex rather than a read-write one keeps the store - two of
+// which sit in every request's single allocation - at 32 bytes; its
+// critical sections are a few comparisons long.
 type valueStore struct {
-	mu     sync.RWMutex
-	values map[string]any
+	mu      sync.Mutex
+	entries []storeEntry
+}
+
+type storeEntry struct {
+	key   string
+	value any
 }
 
 func (s *valueStore) get(key string) any {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.values[key]
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.entries {
+		if s.entries[i].key == key {
+			return s.entries[i].value
+		}
+	}
+	return nil
 }
 
 func (s *valueStore) set(key string, value any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.values == nil {
-		s.values = make(map[string]any)
+	for i := range s.entries {
+		if s.entries[i].key == key {
+			s.entries[i].value = value
+			return
+		}
 	}
-	s.values[key] = value
+	if s.entries == nil {
+		s.entries = make([]storeEntry, 0, 4)
+	}
+	s.entries = append(s.entries, storeEntry{key: key, value: value})
 }
 
 // requestState is everything the framework builds for one request,

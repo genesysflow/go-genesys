@@ -73,3 +73,31 @@ func TestAggregateExpressionsStillCompile(t *testing.T) {
 
 	assert.Contains(t, sql, "SUM(total) AS revenue")
 }
+
+// A write whose only where is raw SQL that came out empty must keep that
+// clause's bindings, so the driver rejects the statement over the binding
+// count. Dropping them would run the UPDATE or DELETE against every row.
+func TestEmptyRawWhereKeepsWriteBindings(t *testing.T) {
+	for _, driver := range []string{"sqlite", "mysql", "pgsql"} {
+		g := query.NewGrammar(driver)
+		b := query.New(driver, nil).Table("users").WhereRaw("", 7)
+
+		updateSQL, updateBindings := g.CompileUpdate(b, []string{"name"})
+		assert.NotContains(t, updateSQL, "WHERE", driver)
+		assert.Equal(t, []any{7}, updateBindings, driver)
+
+		deleteSQL, deleteBindings := g.CompileDelete(b)
+		assert.NotContains(t, deleteSQL, "WHERE", driver)
+		assert.Equal(t, []any{7}, deleteBindings, driver)
+
+		// And a filtered write keeps its filter.
+		filtered := query.New(driver, nil).Table("users").Where("id", 3)
+		updateSQL, updateBindings = g.CompileUpdate(filtered, []string{"name"})
+		assert.Equal(t, "UPDATE "+g.Wrap("users")+" SET "+g.Wrap("name")+" = "+g.Placeholder(1)+
+			" WHERE "+g.Wrap("id")+" = "+g.Placeholder(2), updateSQL, driver)
+		assert.Equal(t, []any{3}, updateBindings, driver)
+		deleteSQL, deleteBindings = g.CompileDelete(filtered)
+		assert.Equal(t, "DELETE FROM "+g.Wrap("users")+" WHERE "+g.Wrap("id")+" = "+g.Placeholder(1), deleteSQL, driver)
+		assert.Equal(t, []any{3}, deleteBindings, driver)
+	}
+}

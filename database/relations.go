@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -664,8 +665,17 @@ func collectKeys(models reflect.Value, fieldIndex []int) []any {
 // keyString normalizes a key value for map lookups, so an int64 scanned
 // from the database matches an int struct field, etc.
 func keyString(v any) string {
-	if b, ok := v.([]byte); ok {
-		return string(b)
+	// Keys are nearly always integers or strings; these give what
+	// fmt.Sprint would, without its formatting machinery.
+	switch k := v.(type) {
+	case int64:
+		return strconv.FormatInt(k, 10)
+	case int:
+		return strconv.Itoa(k)
+	case string:
+		return k
+	case []byte:
+		return string(k)
 	}
 	return fmt.Sprint(v)
 }
