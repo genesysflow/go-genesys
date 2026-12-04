@@ -157,6 +157,12 @@ type modelMeta struct {
 	copySnapshot bool
 }
 
+// maxUnmappedSnapshotBytes is how much of a model's struct may lie outside
+// its columns before a fetched row's snapshot is a column map rather than
+// a copy (see modelMeta.copySnapshot). It leaves room for the embedded
+// Model's own bookkeeping and a dozen relation fields.
+const maxUnmappedSnapshotBytes = 512
+
 var metaCache sync.Map // reflect.Type -> *modelMeta
 
 // metaFor builds (and caches) column metadata for a model type.
@@ -192,6 +198,18 @@ func metaFor(t reflect.Type) (*modelMeta, error) {
 		if f.cast == castJSON {
 			meta.copySnapshot = false
 		}
+	}
+	if meta.copySnapshot {
+		// A copy carries everything inline in the struct, columns or not.
+		// Slices, maps, pointers and relations add only their headers, but
+		// a large inline field that is not a column - a fixed-size buffer
+		// tagged db:"-" - would be held twice for every row read. Past a
+		// small allowance the column map is the smaller snapshot.
+		mapped := uintptr(0)
+		for i := range meta.fields {
+			mapped += t.FieldByIndex(meta.fields[i].index).Type.Size()
+		}
+		meta.copySnapshot = t.Size()-mapped <= maxUnmappedSnapshotBytes
 	}
 
 	metaCache.Store(t, meta)
