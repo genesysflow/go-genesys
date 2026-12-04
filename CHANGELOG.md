@@ -198,6 +198,33 @@ All notable changes to Go-Genesys are documented here. The format follows
   URLs and the queue drivers' delays now read `clock.Now()`, which is the
   real time unless a test freezes it.
 
+## [1.6.0] - 2026-12-04
+
+### Changed
+
+- **Faster queries and model loading.** Compiling a query costs about a
+  quarter of what it did (a simple select: 848ns -> 216ns, 21 -> 4
+  allocations; a select with joins, grouping and paging: 4.5µs -> 1.3µs,
+  94 -> 17). The SQL produced is unchanged byte for byte. Loading models
+  is about 30% faster with 60% fewer allocations: columns are matched to
+  fields once per result set, rows are decoded straight into the result
+  slice, and the dirty-tracking snapshot of a fetched model is a copy of
+  the struct instead of a map of every column. `IsDirty` on a fetched model
+  drops from 460ns to 160ns.
+- `GetOriginal` on a model read from the database builds its map when
+  called, so each call returns a new map; changing it no longer changes
+  what the model counts as synced. Models just created or updated still
+  return the stored map.
+- A request's first `ctx.Set` costs one allocation instead of three, and
+  `container.Resolve` caches the service name it infers from the type.
+
+### Fixed
+
+- **`Union` with bound values on MySQL and MariaDB.** The unioned query's
+  placeholders were rewritten to PostgreSQL's `$N` form on every driver,
+  and MySQL rejects them, so a union whose second query had a `Where`
+  failed. They stay `?` everywhere but PostgreSQL.
+
 ## [1.5.0] - 2026-12-02
 
 ### Changed

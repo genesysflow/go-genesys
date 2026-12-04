@@ -22,9 +22,10 @@ func init() {
 
 // Session wraps Fiber's session with Laravel-like API.
 type Session struct {
-	store     *session.Session
-	sess      *session.Store
-	data      map[string]any
+	store *session.Session
+	sess  *session.Store
+	// The flash maps are nil until something is flashed: most requests
+	// flash nothing, and a nil map reads as empty.
 	oldFlash  map[string]any // flashed on the previous request; visible now, gone after Save
 	newFlash  map[string]any // flashed on this request; visible now and next request
 	mu        sync.RWMutex
@@ -209,9 +210,6 @@ func (m *Manager) Get(c fiber.Ctx) (*Session, error) {
 	s := &Session{
 		store:     sess,
 		sess:      m.store,
-		data:      make(map[string]any),
-		oldFlash:  make(map[string]any),
-		newFlash:  make(map[string]any),
 		createdAt: clock.Now(),
 	}
 
@@ -363,8 +361,8 @@ func (s *Session) Flush() error {
 	for _, key := range s.store.Keys() {
 		s.store.Delete(key)
 	}
-	s.oldFlash = make(map[string]any)
-	s.newFlash = make(map[string]any)
+	s.oldFlash = nil
+	s.newFlash = nil
 	s.dirty = true
 	return nil
 }
@@ -375,7 +373,7 @@ func (s *Session) Flash(key string, value any) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.newFlash[key] = value
+	s.flashMap()[key] = value
 	s.dirty = true
 	return nil
 }
@@ -388,7 +386,7 @@ func (s *Session) Keep(keys ...string) error {
 
 	for _, key := range keys {
 		if val, ok := s.oldFlash[key]; ok {
-			s.newFlash[key] = val
+			s.flashMap()[key] = val
 		}
 	}
 	s.dirty = true
@@ -403,7 +401,7 @@ func (s *Session) Reflash() error {
 
 	for key, val := range s.oldFlash {
 		if _, exists := s.newFlash[key]; !exists {
-			s.newFlash[key] = val
+			s.flashMap()[key] = val
 		}
 	}
 	s.dirty = true
@@ -483,10 +481,19 @@ func (s *Session) Save() error {
 	} else if s.store.Get("_flash") != nil {
 		s.store.Delete("_flash")
 	}
-	s.oldFlash = make(map[string]any)
-	s.newFlash = make(map[string]any)
+	s.oldFlash = nil
+	s.newFlash = nil
 
 	return s.store.Save()
+}
+
+// flashMap returns the map of data flashed this request, creating it on
+// first use. The caller holds the write lock.
+func (s *Session) flashMap() map[string]any {
+	if s.newFlash == nil {
+		s.newFlash = make(map[string]any)
+	}
+	return s.newFlash
 }
 
 // Destroy destroys the session.

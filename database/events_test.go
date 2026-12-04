@@ -3,6 +3,7 @@ package database_test
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/genesysflow/go-genesys/database"
 	"github.com/stretchr/testify/assert"
@@ -154,6 +155,61 @@ func TestDirtyTracking(t *testing.T) {
 	assert.False(t, database.IsDirty(fetched))
 	fetched.Age = 31
 	assert.Equal(t, map[string]any{"age": 31}, database.GetDirty(fetched))
+}
+
+// A model read from the database keeps its synced state as a copy of the
+// row rather than a map; the copy has to answer everything the map did.
+func TestDirtyTrackingOnFetchedModels(t *testing.T) {
+	setupORM(t)
+	user := &User{Name: "Grace", Email: "g@x.io", Age: 40, Active: true}
+	require.NoError(t, database.Create(user))
+
+	// Backdated, so Touch below lands on a visibly different timestamp.
+	_, err := database.Default().Table("users").Where("id", user.ID).
+		Update(map[string]any{"updated_at": user.UpdatedAt.Add(-time.Hour)})
+	require.NoError(t, err)
+
+	fetched, err := database.Find[User](user.ID)
+	require.NoError(t, err)
+
+	original := database.GetOriginal(fetched)
+	require.NotNil(t, original)
+	assert.Equal(t, "Grace", original["name"])
+	assert.Equal(t, 40, original["age"])
+	assert.Equal(t, true, original["active"])
+	assert.Equal(t, user.ID, original["id"])
+
+	fetched.Active = false
+	fetched.Email = "grace@x.io"
+	assert.Equal(t, map[string]any{"active": false, "email": "grace@x.io"}, database.GetDirty(fetched))
+	fetched.Active, fetched.Email = true, "g@x.io"
+	assert.False(t, database.IsDirty(fetched), "a field changed back is clean again")
+
+	// Touch moves the synced updated_at along with the field, and an
+	// update afterwards writes nothing.
+	require.NoError(t, database.Touch(fetched))
+	assert.False(t, database.IsDirty(fetched), "clean after touch")
+
+	fetched.Age = 41
+	require.NoError(t, database.Update(fetched))
+	assert.False(t, database.IsDirty(fetched), "clean after update")
+	assert.Equal(t, 41, database.GetOriginal(fetched)["age"])
+
+	again, err := database.Find[User](user.ID)
+	require.NoError(t, err)
+
+	// Asked through the embedded Model, the copy (of a User) is compared
+	// by column name, not with Model's field indexes.
+	assert.False(t, database.IsDirty(&again.Model), "the embedded Model of a clean user is clean")
+	assert.Equal(t, 41, database.GetOriginal(&again.Model)["age"])
+	again.ID++
+	assert.Equal(t, map[string]any{"id": again.ID}, database.GetDirty(&again.Model))
+	again.ID--
+
+	// A replica of a fetched model is a new row with no history.
+	replica := database.Replicate(again)
+	assert.Nil(t, database.GetOriginal(replica))
+	assert.True(t, database.IsDirty(replica))
 }
 
 func TestCleanUpdateSkipsQuery(t *testing.T) {

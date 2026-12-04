@@ -196,6 +196,21 @@ func (c *Container) InstanceType(instance any) error {
 	return c.Instance(name, instance)
 }
 
+// typeNames caches GetTypeName per type: Resolve infers the name from T
+// on every call, and building it allocates.
+var typeNames sync.Map // reflect.Type -> string
+
+// typeNameOf returns GetTypeName of T.
+func typeNameOf[T any]() string {
+	t := reflect.TypeFor[T]()
+	if name, ok := typeNames.Load(t); ok {
+		return name.(string)
+	}
+	name := GetTypeName(t)
+	typeNames.Store(t, name)
+	return name
+}
+
 // GetTypeName returns the fully qualified type name for a type.
 func GetTypeName(t reflect.Type) string {
 	if t.Kind() == reflect.Ptr {
@@ -359,9 +374,7 @@ func Resolve[T any](c contracts.Container, name ...string) (T, error) {
 	if len(name) > 0 && name[0] != "" {
 		serviceName = name[0]
 	} else {
-		// Infer name from T
-		typeOfT := reflect.TypeOf((*T)(nil)).Elem()
-		serviceName = GetTypeName(typeOfT)
+		serviceName = typeNameOf[T]()
 	}
 
 	instance, err := c.Make(serviceName)
