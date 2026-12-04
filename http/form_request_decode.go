@@ -50,11 +50,13 @@ func jsonFieldFailures(ctx *Context, t reflect.Type, bindErr error, validator *v
 		if !ok {
 			continue
 		}
-		if err := json.Unmarshal(raw, reflect.New(field).Interface()); err != nil {
+		if err := field.decode(raw); err != nil {
 			name, kind := key, describeJSONFailure(err)
 			var typeErr *json.UnmarshalTypeError
-			if errors.As(err, &typeErr) && typeErr.Field != "" {
-				name = key + "." + typeErr.Field
+			if errors.As(err, &typeErr) {
+				if inner := strings.TrimPrefix(strings.TrimPrefix(typeErr.Field, "v"), "."); inner != "" {
+					name = key + "." + inner
+				}
 			}
 			failures[name] = append(failures[name], validator.AttributeName(name)+" "+kind)
 		}
@@ -111,25 +113,53 @@ func describeJSONFailure(err error) string {
 	return "is not a valid value"
 }
 
-// jsonFields maps the keys encoding/json decodes into t's fields to their
-// types: a field's json name or its own, with an untagged embedded
+// jsonField is a field a JSON key decodes into: its type and its json
+// tag's options, such as ",string".
+type jsonField struct {
+	typ     reflect.Type
+	options string
+}
+
+// decode decodes raw as the request binder would decode it into the
+// field, tag options included.
+func (f jsonField) decode(raw json.RawMessage) error {
+	tag := `json:"v"`
+	if f.options != "" {
+		tag = `json:"v,` + f.options + `"`
+	}
+	holder := reflect.StructOf([]reflect.StructField{{Name: "V", Type: f.typ, Tag: reflect.StructTag(tag)}})
+	wrapped := make([]byte, 0, len(raw)+6)
+	wrapped = append(append(append(wrapped, `{"v":`...), raw...), '}')
+	return json.Unmarshal(wrapped, reflect.New(holder).Interface())
+}
+
+// jsonFields maps the keys encoding/json decodes into t's fields to those
+// fields: a field's json name or its own, with an untagged embedded
 // struct's fields promoted unless the outer struct has the name.
-func jsonFields(t reflect.Type) map[string]reflect.Type {
+func jsonFields(t reflect.Type) map[string]jsonField {
+	return jsonFieldsOf(t, map[reflect.Type]bool{})
+}
+
+// jsonFieldsOf is jsonFields, skipping an embedded struct already on the
+// embedding path, so a type that embeds itself does not recurse forever.
+func jsonFieldsOf(t reflect.Type, path map[reflect.Type]bool) map[string]jsonField {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	fields := map[string]reflect.Type{}
-	if t.Kind() != reflect.Struct {
+	fields := map[string]jsonField{}
+	if t.Kind() != reflect.Struct || path[t] {
 		return fields
 	}
-	var promoted []map[string]reflect.Type
+	path[t] = true
+	defer delete(path, t)
+	var promoted []map[string]jsonField
 	for i := range t.NumField() {
 		field := t.Field(i)
 		tag := field.Tag.Get("json")
 		if tag == "-" {
 			continue
 		}
-		name, _, _ := strings.Cut(tag, ",")
+		name, options, _ := strings.Cut(tag, ",")
 		if !validJSONKey(name) {
 			name = ""
 		}
@@ -139,7 +169,7 @@ func jsonFields(t reflect.Type) map[string]reflect.Type {
 				inner = inner.Elem()
 			}
 			if inner.Kind() == reflect.Struct {
-				promoted = append(promoted, jsonFields(inner))
+				promoted = append(promoted, jsonFieldsOf(inner, path))
 				continue
 			}
 		}
@@ -149,12 +179,12 @@ func jsonFields(t reflect.Type) map[string]reflect.Type {
 		if name == "" {
 			name = field.Name
 		}
-		fields[name] = field.Type
+		fields[name] = jsonField{typ: field.Type, options: options}
 	}
 	for _, inner := range promoted {
-		for name, typ := range inner {
+		for name, field := range inner {
 			if _, taken := fields[name]; !taken {
-				fields[name] = typ
+				fields[name] = field
 			}
 		}
 	}

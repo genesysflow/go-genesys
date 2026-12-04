@@ -355,9 +355,11 @@ func bodyExcerpt(body []byte) string {
 }
 
 // htmlElement returns the first <tag ...>...</tag> element in a page,
-// tags included, matching the tag name case-insensitively.
+// tags included, matching the tag name case-insensitively. Only ASCII
+// letters are folded, so offsets into the folded copy are offsets into
+// the page.
 func htmlElement(page, tag string) (string, bool) {
-	lower := strings.ToLower(page)
+	lower := asciiLower(page)
 	start := -1
 	for from := 0; ; {
 		i := strings.Index(lower[from:], "<"+tag)
@@ -376,4 +378,16 @@ func htmlElement(page, tag string) (string, bool) {
 		return "", false
 	}
 	return page[start : end+len("</"+tag+">")], true
+}
+
+// asciiLower lowercases s's ASCII letters only, keeping every byte where
+// it was; strings.ToLower can change a string's length.
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
 }

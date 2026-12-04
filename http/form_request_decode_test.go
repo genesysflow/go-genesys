@@ -105,3 +105,54 @@ func TestAWrongKindOfValueIsNotReportedToAnUnauthorizedCaller(t *testing.T) {
 	status, _ := postJSON(t, k, "/guarded", `{"limit":"ten"}`)
 	assert.Equal(t, 403, status)
 }
+
+type recursiveLink struct {
+	//lint:ignore U1000 the self-embedding is what the test exercises
+	*recursiveLink
+	Limit int `json:"limit"`
+}
+
+type quotedID struct {
+	ID    int64 `json:"id,string"`
+	Limit int   `json:"limit"`
+}
+
+// A request type that embeds itself still gets its field-level 422,
+// rather than recursing forever while the bad field is looked for.
+func TestAJSONFailureInASelfEmbeddingRequestIsNamed(t *testing.T) {
+	k := interfaceKernel(t, func(k *genhttp.Kernel) {
+		k.POST("/recursive", func(ctx *genhttp.Context) error {
+			if _, err := genhttp.ValidateRequest[recursiveLink](ctx); err != nil {
+				return err
+			}
+			return ctx.String("ok")
+		})
+	})
+
+	status, payload := postJSON(t, k, "/recursive", `{"limit":"ten"}`)
+	require.Equal(t, 422, status, payload)
+	assert.Equal(t, map[string]any{"limit": []any{"Limit must be an integer"}}, payload["errors"])
+}
+
+// A field's json tag options apply when the bad fields are named: a
+// quoted id the binder accepts is not blamed, and an unquoted one is.
+func TestJSONTagOptionsApplyWhenNamingBadFields(t *testing.T) {
+	k := interfaceKernel(t, func(k *genhttp.Kernel) {
+		k.POST("/quoted", func(ctx *genhttp.Context) error {
+			if _, err := genhttp.ValidateRequest[quotedID](ctx); err != nil {
+				return err
+			}
+			return ctx.String("ok")
+		})
+	})
+
+	status, payload := postJSON(t, k, "/quoted", `{"id":"42","limit":"ten"}`)
+	require.Equal(t, 422, status, payload)
+	assert.Equal(t, map[string]any{"limit": []any{"Limit must be an integer"}}, payload["errors"])
+
+	status, payload = postJSON(t, k, "/quoted", `{"id":42,"limit":"ten"}`)
+	require.Equal(t, 422, status, payload)
+	errs, _ := payload["errors"].(map[string]any)
+	assert.Contains(t, errs, "id")
+	assert.Contains(t, errs, "limit")
+}

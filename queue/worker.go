@@ -288,14 +288,16 @@ func (w *Worker) RunOnceContext(ctx context.Context) (bool, error) {
 	if jobErr != nil {
 		if errors.Is(jobErr, ErrOverlapping) {
 			// Blocked by a running sibling, not failed: put it back
-			// without consuming an attempt.
+			// without consuming an attempt. OnJob still hears this
+			// attempt's own number.
+			attempted := *reserved
 			reserved.Attempts--
 			notifySettled(job, jobErr, true)
 			backoff := w.backoffFor(job)
 			if err := w.driver.Release(reserved, backoff); err != nil {
 				return true, err
 			}
-			w.settle(reserved, tries, JobDeferred, jobErr, started, backoff)
+			w.settle(&attempted, tries, JobDeferred, jobErr, started, backoff)
 			return true, nil
 		}
 		w.report(jobError(reserved.Name, reserved.Attempts, jobErr,

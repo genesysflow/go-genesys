@@ -279,6 +279,7 @@ func TestOverlapReleaseIsDeferredAndUsesNoAttempt(t *testing.T) {
 	require.Len(t, results, 2)
 	assert.Equal(t, queue.JobDeferred, results[0].Status)
 	assert.ErrorIs(t, results[0].Err, queue.ErrOverlapping)
+	assert.Equal(t, 1, results[0].Attempt, "the deferred attempt reports its own one-based number")
 	assert.Equal(t, queue.JobDone, results[1].Status, "the deferral used no attempt, so the one try remains")
 	assert.Equal(t, 1, results[1].Attempt)
 }
