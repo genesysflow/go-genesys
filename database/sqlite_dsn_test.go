@@ -25,6 +25,8 @@ func TestSQLiteDSNDefaults(t *testing.T) {
 		{"empty is a private memory database", "", ":memory:?" + defaults, false},
 		{"uri keeps its parameters", "file:app.db?mode=rwc&cache=shared", "file:app.db?mode=rwc&cache=shared&" + defaults, false},
 		{"trailing question mark", "app.db?", "app.db?" + defaults, false},
+		{"bare path ending in an ampersand", "odd&", "odd&?" + defaults, false},
+		{"query ending in an ampersand", "app.db?mode=rwc&", "app.db?mode=rwc&" + defaults, false},
 		{"foreign keys", "app.db", "app.db?" + defaults + "&_foreign_keys=1", true},
 		{
 			"user settings win",

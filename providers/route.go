@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"sync"
 
 	"github.com/genesysflow/go-genesys/container"
 	"github.com/genesysflow/go-genesys/contracts"
@@ -148,6 +149,12 @@ type kernelBuild struct {
 // health check at /health; one that binds no middleware gets a request ID,
 // panic recovery, the request log, CORS and maintenance mode.
 func HTTPKernel(app contracts.Application) (*http.Kernel, error) {
+	// One build per application: a concurrent second caller waits for
+	// the first one's outcome instead of seeing its half-built kernel.
+	lock, _ := kernelBuildLocks.LoadOrStore(app, &sync.Mutex{})
+	lock.(*sync.Mutex).Lock()
+	defer lock.(*sync.Mutex).Unlock()
+
 	if built, err := container.Resolve[*kernelBuild](app); err == nil && built != nil {
 		return built.kernel, built.err
 	}
@@ -157,8 +164,15 @@ func HTTPKernel(app contracts.Application) (*http.Kernel, error) {
 		kernel = nil
 	}
 	app.InstanceType(&kernelBuild{kernel: kernel, err: err})
+	// The outcome is published, so later callers find it without the
+	// lock; dropping it keeps the map from holding every application.
+	kernelBuildLocks.Delete(app)
 	return kernel, err
 }
+
+// kernelBuildLocks holds a *sync.Mutex per application while its HTTP
+// kernel is being built.
+var kernelBuildLocks sync.Map
 
 func buildHTTPKernel(app contracts.Application) (*http.Kernel, error) {
 	routes, err := container.Resolve[func(*http.Router)](app)

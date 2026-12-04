@@ -83,9 +83,11 @@ func sqliteDSN(dsn string, foreignKeys bool) string {
 
 	sep := "?"
 	switch {
+	case !strings.Contains(dsn, "?"):
+		// A bare path; a trailing "&" is part of the file's name.
 	case strings.HasSuffix(dsn, "?") || strings.HasSuffix(dsn, "&"):
 		sep = ""
-	case strings.Contains(dsn, "?"):
+	default:
 		sep = "&"
 	}
 	return dsn + sep + strings.Join(add, "&")

@@ -1295,6 +1295,23 @@ func (g *PostgresGrammar) CompileModifyColumn(table string, col ColumnDefinition
 	wrappedTable := g.WrapTable(table)
 	wrappedCol := g.WrapColumn(col.Name)
 
+	// An Enum's CHECK constraint carries PostgreSQL's default name for
+	// a column constraint; replacing it keeps a changed column limited to
+	// the new values.
+	var enumConstraint string
+	if col.Type == "enum" {
+		relation := table
+		if i := strings.LastIndexByte(relation, '.'); i >= 0 {
+			relation = relation[i+1:]
+		}
+		enumConstraint = relation + "_" + col.Name + "_check"
+		if len(enumConstraint) > 63 {
+			return nil, fmt.Errorf("schema: ModifyColumn(%q) on %q to an enum: PostgreSQL shortens the name of a CHECK constraint longer than 63 bytes, so the column's allowed values cannot be replaced; alter its constraint with raw SQL", col.Name, table)
+		}
+		statements = append(statements, fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT IF EXISTS %s",
+			wrappedTable, quoteIdentifier(enumConstraint)))
+	}
+
 	// Change column type (only if a new type is provided)
 	if col.Type != "" {
 		var colType string
@@ -1340,6 +1357,11 @@ func (g *PostgresGrammar) CompileModifyColumn(table string, col ColumnDefinition
 			statements = append(statements, fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s",
 				wrappedTable, wrappedCol, defaultVal))
 		}
+	}
+
+	if enumConstraint != "" {
+		statements = append(statements, fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s%s",
+			wrappedTable, quoteIdentifier(enumConstraint), enumCheck(col, g.WrapColumn)))
 	}
 
 	if len(statements) == 0 {

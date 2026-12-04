@@ -34,11 +34,15 @@ To change one, set it yourself, for example
 on for you, because it is a lasting change to the database file. Add
 `?_journal_mode=WAL` to opt in.
 
-Old time rows read back, but SQLite's `date()` and text comparisons
-still see them in the old format until they are written again. To
-convert a column in place, run
+Old time rows read back, but SQL sees them as text in the old format
+until they are written again: `date()` returns NULL for them, an
+equality `Where` on one no longer matches, and range comparisons and
+cursor pagination can misplace a row whose offset was not UTC. Convert
+an existing database before relying on those. To convert a column in
+place, run
 `UPDATE t SET col = strftime('%Y-%m-%d %H:%M:%S+00:00', substr(col, 1, 19))`,
-but only if every value was written in UTC.
+but only if every value was written in UTC. To keep writing the old
+form instead, set both options empty: `?_time_format=&_timezone=`.
 
 On SQLite the query builder and the schema builder quote identifiers
 with backticks (`` `title` ``), as on MySQL. SQLite reads a

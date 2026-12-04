@@ -10,7 +10,7 @@ We built three applications on the framework: a server-rendered task tracker, a 
 ### Upgrading
 
 - **SQLite quotes identifiers with backticks.** A misspelt column is now an error (`no such column`) instead of SQLite's legacy fallback to a string literal, which returned empty results without complaint. Raw SQL you wrote is untouched. `_dqs=0` is available as an opt-in for databases without legacy views or triggers.
-- **SQLite stores times natively, in UTC** (`2026-12-03 23:30:00+00:00`), so `date()` and time comparisons work. Rows written in the old `time.String()` form still read back. `docs/database.md` gives a one-line `UPDATE` that rewrites them for SQL date functions.
+- **SQLite stores times natively, in UTC** (`2026-12-03 23:30:00+00:00`), so `date()` and time comparisons work. Rows written in the old `time.String()` form still read back, but SQL still compares them as old-format text: an equality `Where` on one stops matching, and `date()`, ranges and cursor pagination can misplace them. Convert an existing database with the one-line `UPDATE` in `docs/database.md`, or keep the old format with `?_time_format=&_timezone=` in the DSN.
 - **More mistakes stop the boot:**
   - a `queue.yaml` whose `default:` is missing or names no connection
   - an unknown queue driver

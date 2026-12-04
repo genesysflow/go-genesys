@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/genesysflow/go-genesys/container"
@@ -103,4 +105,31 @@ func TestRouteHelperFailsWithoutARouter(t *testing.T) {
 	_, err := container.MustResolve[*view.Manager](app).RenderString("page", nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no router is bound")
+}
+
+// Concurrent first calls build the kernel once and all see the same
+// outcome; none is handed a kernel another caller is still building.
+func TestHTTPKernelBuildsOnceUnderConcurrentCalls(t *testing.T) {
+	app := foundation.New(t.TempDir())
+	var builds atomic.Int32
+	app.InstanceType(func(r *genhttp.Router) {
+		builds.Add(1)
+		r.GET("/first", func(ctx *genhttp.Context) error { return nil })
+		panic(errors.New("route file failed"))
+	})
+	require.NoError(t, app.Boot())
+
+	var wg sync.WaitGroup
+	errs := make([]error, 8)
+	kernels := make([]*genhttp.Kernel, 8)
+	for i := range errs {
+		wg.Go(func() { kernels[i], errs[i] = providers.HTTPKernel(app) })
+	}
+	wg.Wait()
+
+	assert.Equal(t, int32(1), builds.Load())
+	for i := range errs {
+		assert.Error(t, errs[i], "caller %d", i)
+		assert.Nil(t, kernels[i], "caller %d", i)
+	}
 }
