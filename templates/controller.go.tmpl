@@ -48,9 +48,9 @@ func (c *{{$.Name}}Controller) Store(ctx *http.Context) error {
 		return err
 	}
 
-	{{.Var}} := &models.{{.Model}}{}
-	req.Fill({{.Var}})
-	if err := database.Create({{.Var}}); err != nil {
+	{{.Local}} := &models.{{.Model}}{}
+	req.Fill({{.Local}})
+	if err := database.Create({{.Local}}); err != nil {
 		return err
 	}
 
@@ -59,25 +59,25 @@ func (c *{{$.Name}}Controller) Store(ctx *http.Context) error {
 
 // Show renders one {{.Label}}: GET /{{.Plural}}/{ {{- .Param -}} }. A missing one is a 404.
 func (c *{{$.Name}}Controller) Show(ctx *http.Context) error {
-	{{.Var}}, err := http.BindModel[models.{{.Model}}](ctx, "{{.Param}}")
+	{{.Local}}, err := http.BindModel[models.{{.Model}}](ctx, "{{.Param}}")
 	if err != nil {
 		return err
 	}
-	return ctx.View("{{.Plural}}.show", map[string]any{"{{.Var}}": {{.Var}}})
+	return ctx.View("{{.Plural}}.show", map[string]any{"{{.Var}}": {{.Local}}})
 }
 
 // Edit renders the edit form: GET /{{.Plural}}/{ {{- .Param -}} }/edit.
 func (c *{{$.Name}}Controller) Edit(ctx *http.Context) error {
-	{{.Var}}, err := http.BindModel[models.{{.Model}}](ctx, "{{.Param}}")
+	{{.Local}}, err := http.BindModel[models.{{.Model}}](ctx, "{{.Param}}")
 	if err != nil {
 		return err
 	}
-	return ctx.View("{{.Plural}}.edit", map[string]any{"{{.Var}}": {{.Var}}})
+	return ctx.View("{{.Plural}}.edit", map[string]any{"{{.Var}}": {{.Local}}})
 }
 
 // Update saves an edit: PUT /{{.Plural}}/{ {{- .Param -}} }.
 func (c *{{$.Name}}Controller) Update(ctx *http.Context) error {
-	{{.Var}}, err := http.BindModel[models.{{.Model}}](ctx, "{{.Param}}")
+	{{.Local}}, err := http.BindModel[models.{{.Model}}](ctx, "{{.Param}}")
 	if err != nil {
 		return err
 	}
@@ -86,8 +86,8 @@ func (c *{{$.Name}}Controller) Update(ctx *http.Context) error {
 		return err
 	}
 
-	req.Fill({{.Var}})
-	if err := database.Update({{.Var}}); err != nil {
+	req.Fill({{.Local}})
+	if err := database.Update({{.Local}}); err != nil {
 		return err
 	}
 
@@ -96,11 +96,11 @@ func (c *{{$.Name}}Controller) Update(ctx *http.Context) error {
 
 // Destroy deletes a {{.Label}}: DELETE /{{.Plural}}/{ {{- .Param -}} }.
 func (c *{{$.Name}}Controller) Destroy(ctx *http.Context) error {
-	{{.Var}}, err := http.BindModel[models.{{.Model}}](ctx, "{{.Param}}")
+	{{.Local}}, err := http.BindModel[models.{{.Model}}](ctx, "{{.Param}}")
 	if err != nil {
 		return err
 	}
-	if err := database.DeleteModel({{.Var}}); err != nil {
+	if err := database.DeleteModel({{.Local}}); err != nil {
 		return err
 	}
 
@@ -121,8 +121,8 @@ func (r *Store{{$.Name}}Request) Rules() validation.Rules {
 }
 
 // Fill copies the validated fields onto the {{.Label}}.
-func (r *Store{{$.Name}}Request) Fill({{.Var}} *models.{{.Model}}) {
-	// {{.Var}}.Title = r.Title
+func (r *Store{{$.Name}}Request) Fill({{.Local}} *models.{{.Model}}) {
+	// {{.Local}}.Title = r.Title
 }
 
 // Update{{$.Name}}Request is the edit form.
@@ -134,7 +134,7 @@ func (r *Update{{$.Name}}Request) Rules() validation.Rules {
 }
 
 // Fill copies the validated fields onto the {{.Label}}.
-func (r *Update{{$.Name}}Request) Fill({{.Var}} *models.{{.Model}}) {
-	// {{.Var}}.Title = r.Title
+func (r *Update{{$.Name}}Request) Fill({{.Local}} *models.{{.Model}}) {
+	// {{.Local}}.Title = r.Title
 }
 {{end}}

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"fmt"
 	"go/format"
+	"go/token"
+	"go/types"
 	"io"
 	"path/filepath"
 	"strings"
@@ -65,7 +67,8 @@ type controllerOptions struct {
 // route posts.show, view posts.show.
 type resourceNames struct {
 	Model    string // Post
-	Var      string // post
+	Var      string // post: the view key
+	Local    string // post: the Go variable, renamed where Var would not compile or would clash
 	Plural   string // posts: the URL segment, route-name prefix and views directory
 	PluralGo string // posts: the variable in the routes example
 	Param    string // post: the route parameter
@@ -78,11 +81,29 @@ func namesFor(model string) resourceNames {
 	return resourceNames{
 		Model:    model,
 		Var:      lowerFirst(model),
+		Local:    controllerLocal(lowerFirst(model)),
 		Plural:   strings.ReplaceAll(plural, "_", "-"),
 		PluralGo: lowerFirst(support.ToPascalCase(plural)),
 		Param:    snake,
 		Label:    strings.ReplaceAll(snake, "_", " "),
 	}
+}
+
+// controllerReserved are the names the controller templates already
+// use: their imports, receivers and locals.
+var controllerReserved = map[string]bool{
+	"models": true, "database": true, "http": true, "validation": true,
+	"c": true, "r": true, "ctx": true, "req": true, "err": true, "page": true,
+}
+
+// controllerLocal is the Go variable a resource controller holds the
+// model in: its lowercased name, unless that is a keyword, a predeclared
+// identifier or a name the template already uses (Type, Req, Error).
+func controllerLocal(name string) string {
+	if token.IsKeyword(name) || types.Universe.Lookup(name) != nil || controllerReserved[name] {
+		return name + "Model"
+	}
+	return name
 }
 
 func lowerFirst(s string) string {

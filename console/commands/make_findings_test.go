@@ -2,6 +2,8 @@ package commands_test
 
 import (
 	"bytes"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"slices"
@@ -381,4 +383,29 @@ func TestGeneratorsWriteIntoTheProjectRoot(t *testing.T) {
 	_, err := runCobra(t, makeJob, "Ping")
 	require.NoError(t, err)
 	assert.FileExists(t, filepath.Join(app.BasePath(), "app", "jobs", "ping.go"))
+}
+
+// A model whose lowercased name is a keyword or a name the controller
+// already uses gets a variable that compiles and does not clash; the
+// view key stays the model's name.
+func TestMakeResourceControllerNamesItsVariableSafely(t *testing.T) {
+	app := generatorApp(t)
+	extra := filepath.Join(app.BasePath(), "app", "models", "extra.go")
+	require.NoError(t, os.WriteFile(extra, []byte("package models\n\ntype Type struct{ ID int64 }\n\ntype Req struct{ ID int64 }\n"), 0o600))
+
+	_, err := runCobra(t, commands.MakeControllerCommand(app), "TypeController", "-r")
+	require.NoError(t, err)
+	html := read(t, app, "app/controllers/type_controller.go")
+	_, err = parser.ParseFile(token.NewFileSet(), "type_controller.go", html, 0)
+	require.NoError(t, err, "the generated controller must parse:\n%s", html)
+	assert.Contains(t, html, "typeModel, err := http.BindModel[models.Type]")
+	assert.Contains(t, html, `map[string]any{"type": typeModel}`)
+
+	_, err = runCobra(t, commands.MakeControllerCommand(app), "ReqController", "--api")
+	require.NoError(t, err)
+	api := read(t, app, "app/controllers/req_controller.go")
+	_, err = parser.ParseFile(token.NewFileSet(), "req_controller.go", api, 0)
+	require.NoError(t, err, "the generated controller must parse:\n%s", api)
+	assert.Contains(t, api, "reqModel := &models.Req{}")
+	assert.Contains(t, api, "req.Fill(reqModel)")
 }

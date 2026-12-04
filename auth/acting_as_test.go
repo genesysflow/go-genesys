@@ -94,6 +94,12 @@ func TestActingAsIsScopedToItsTestCase(t *testing.T) {
 	// The test case's marker never reaches the application as a header.
 	acting.Get("/whoami").AssertJson(map[string]any{"acting": true, "header": ""})
 
+	// A request object sent by the acting test case does not carry its
+	// identity to a guest that sends the same object.
+	shared := genhttp.Get("/private")
+	acting.Do(shared).AssertOK()
+	other.Do(shared).AssertUnauthorized()
+
 	// A forged marker is just a header.
 	other.Do(genhttp.Get("/private").WithHeader("X-Genesys-Test-Actor", "guess")).AssertUnauthorized()
 	other.Do(genhttp.Get("/whoami").WithHeader("X-Genesys-Test-Actor", "guess")).

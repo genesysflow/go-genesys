@@ -144,3 +144,14 @@ func TestNewColumnTypesOnPostgres(t *testing.T) {
 		"2026-12-04", `{}`, "not-a-uuid", "draft")
 	require.Error(t, err)
 }
+
+// MySQL reads a backslash in a string literal as an escape, so an enum
+// label with one is written with it doubled and stored as declared.
+func TestMySQLEnumKeepsBackslashesInLabels(t *testing.T) {
+	bp := NewBlueprint("paths")
+	bp.create = true
+	bp.Enum("sep", `a\tb`, `it's`)
+
+	assert.Contains(t, NewGrammar("mysql").CompileCreate(bp), "`sep` ENUM('a\\\\tb', 'it''s')")
+	assert.Contains(t, NewGrammar("sqlite").CompileCreate(bp), "IN ('a\\tb', 'it''s')", "standard SQL keeps a backslash as it is")
+}

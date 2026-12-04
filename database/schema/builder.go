@@ -865,9 +865,22 @@ func quoteString(value string) string {
 // enumValues renders an Enum column's allowed values as a list of SQL
 // string literals: 'a', 'b'.
 func enumValues(col ColumnDefinition) string {
+	return enumValuesQuoted(col, quoteString)
+}
+
+// mysqlEnumValues is enumValues for MySQL, whose default SQL mode reads a
+// backslash in a string literal as an escape: one is doubled, so a label
+// such as `a\tb` is stored as written, not with a tab.
+func mysqlEnumValues(col ColumnDefinition) string {
+	return enumValuesQuoted(col, func(v string) string {
+		return quoteString(strings.ReplaceAll(v, `\`, `\\`))
+	})
+}
+
+func enumValuesQuoted(col ColumnDefinition, quote func(string) string) string {
 	quoted := make([]string, len(col.Allowed))
 	for i, v := range col.Allowed {
-		quoted[i] = quoteString(v)
+		quoted[i] = quote(v)
 	}
 	return strings.Join(quoted, ", ")
 }
@@ -1483,7 +1496,7 @@ func (g *MySQLGrammar) compileColumn(col ColumnDefinition, opts columnOptions) s
 	case "uuid":
 		def.WriteString("CHAR(36)")
 	case "enum":
-		def.WriteString("ENUM(" + enumValues(col) + ")")
+		def.WriteString("ENUM(" + mysqlEnumValues(col) + ")")
 	default:
 		def.WriteString(strings.ToUpper(col.Type))
 	}

@@ -310,36 +310,44 @@ func (m *Manager) sendDatabase(notifiable Notifiable, notification Notification)
 		"read_at":       nil,
 		"created_at":    clock.Now().UTC(),
 	}
-	if typ := notifiableType(notifiable); typ != "" && m.hasTypeColumn() {
-		row["notifiable_type"] = typ
+	if typ := notifiableType(notifiable); typ != "" {
+		hasType, err := m.hasTypeColumn()
+		if err != nil {
+			return err
+		}
+		if hasType {
+			row["notifiable_type"] = typ
+		}
 	}
 	return query.New(m.driver, m.executor).Table(m.table).Insert(row)
 }
 
 // hasTypeColumn reports whether the table has a notifiable_type column;
 // one made before the column was introduced does not, and is written and
-// read by id alone, as it always was.
-func (m *Manager) hasTypeColumn() bool {
+// read by id alone, as it always was. A probe that fails is an error,
+// never taken for a missing column: that would drop the type from what
+// is written and read, mixing up two models' notifications.
+func (m *Manager) hasTypeColumn() (bool, error) {
 	if m.typeColumn.Load() {
-		return true
+		return true, nil
 	}
 	sql, bindings := query.New(m.driver, m.executor).Table(m.table).WhereRaw("1 = 0").ToSQL()
 	rows, err := m.executor.Query(sql, bindings...)
 	if err != nil {
-		return false
+		return false, fmt.Errorf("notifications: reading the columns of %s: %w", m.table, err)
 	}
 	defer rows.Close()
 	columns, err := rows.Columns()
 	if err != nil {
-		return false
+		return false, fmt.Errorf("notifications: reading the columns of %s: %w", m.table, err)
 	}
 	for _, column := range columns {
 		if column == "notifiable_type" {
 			m.typeColumn.Store(true)
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // owner resolves what the reading methods were given: a Notifiable - a
@@ -356,17 +364,24 @@ func owner(notifiable any) (id string, typ string) {
 // whereOwner narrows a query to a notifiable's rows: by id, and by type
 // when the type is known and the table records it. Rows stored before
 // the table had the column (a NULL type) still belong to the id.
-func (m *Manager) whereOwner(builder *query.Builder, notifiable any) *query.Builder {
+func (m *Manager) whereOwner(builder *query.Builder, notifiable any) (*query.Builder, error) {
 	id, typ := owner(notifiable)
 	builder.Where("notifiable_id", id)
-	if typ != "" && m.hasTypeColumn() {
+	if typ == "" {
+		return builder, nil
+	}
+	hasType, err := m.hasTypeColumn()
+	if err != nil {
+		return nil, err
+	}
+	if hasType {
 		builder.WhereGroup(func(q *query.Builder) {
 			q.Where("notifiable_type", typ).OrWhereGroup(func(q *query.Builder) {
 				q.WhereNull("notifiable_type")
 			})
 		})
 	}
-	return builder
+	return builder, nil
 }
 
 // nameFor resolves the stored notification name.
@@ -413,8 +428,11 @@ func (m *Manager) list(notifiableID any, unreadOnly bool) ([]Stored, error) {
 	if m.executor == nil {
 		return nil, fmt.Errorf("notifications: no database configured")
 	}
-	builder := m.whereOwner(query.New(m.driver, m.executor).Table(m.table), notifiableID).
-		OrderByDesc("created_at").OrderByDesc("id")
+	builder, err := m.whereOwner(query.New(m.driver, m.executor).Table(m.table), notifiableID)
+	if err != nil {
+		return nil, err
+	}
+	builder.OrderByDesc("created_at").OrderByDesc("id")
 	if unreadOnly {
 		builder.WhereNull("read_at")
 	}
@@ -499,8 +517,10 @@ func (m *Manager) MarkAllAsRead(notifiableID any) error {
 	if m.executor == nil {
 		return fmt.Errorf("notifications: no database configured")
 	}
-	_, err := m.whereOwner(query.New(m.driver, m.executor).Table(m.table), notifiableID).
-		WhereNull("read_at").
-		Update(map[string]any{"read_at": clock.Now().UTC()})
+	builder, err := m.whereOwner(query.New(m.driver, m.executor).Table(m.table), notifiableID)
+	if err != nil {
+		return err
+	}
+	_, err = builder.WhereNull("read_at").Update(map[string]any{"read_at": clock.Now().UTC()})
 	return err
 }

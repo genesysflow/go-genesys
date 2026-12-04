@@ -74,12 +74,16 @@ func (tc *TestCase) Do(request *TestRequest) *TestResponse {
 			request.WithCookie(name, value)
 		}
 	}
-	if tc.user != nil && tc.actor != "" {
-		request.headers[testActorHeader] = tc.actor
-	}
 	tc.prepareBrowserRequest(request)
 
-	resp, err := tc.kernel.Fiber().Test(request.toHTTPRequest(), fiber.TestConfig{Timeout: 0})
+	outgoing := request.toHTTPRequest()
+	// The acting user's nonce goes on this request only, never into the
+	// reusable TestRequest, which another client could send as a guest.
+	outgoing.Header.Del(testActorHeader)
+	if tc.user != nil && tc.actor != "" {
+		outgoing.Header.Set(testActorHeader, tc.actor)
+	}
+	resp, err := tc.kernel.Fiber().Test(outgoing, fiber.TestConfig{Timeout: 0})
 	if err != nil {
 		tc.t.Helper()
 		tc.t.Errorf("http test: request %s %s failed: %v", request.method, request.path, err)

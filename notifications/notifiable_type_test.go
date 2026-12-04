@@ -2,6 +2,8 @@ package notifications_test
 
 import (
 	"database/sql"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/genesysflow/go-genesys/database/schema"
@@ -98,4 +100,30 @@ func TestTableWithoutNotifiableTypeStillWorks(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, stored, 1)
 	assert.Empty(t, stored[0].NotifiableType)
+}
+
+// probeFailingExecutor fails the column probe - the query that matches
+// no rows - and runs everything else.
+type probeFailingExecutor struct{ *sqliteExecutor }
+
+func (e probeFailingExecutor) Query(sql string, bindings ...any) (*sql.Rows, error) {
+	if strings.Contains(sql, "1 = 0") {
+		return nil, errors.New("probe failed")
+	}
+	return e.sqliteExecutor.Query(sql, bindings...)
+}
+
+// When the table's columns cannot be read, the notifiable's type is not
+// assumed absent: sending and reading fail rather than writing an
+// untyped row, or reading and marking another model's rows.
+func TestNotifiableTypeProbeFailureIsAnError(t *testing.T) {
+	db, builder := migratedNotificationDB(t)
+	require.NoError(t, notifications.CreateNotificationsTable(builder))
+	manager := notifications.New(notifications.WithDatabase("sqlite", probeFailingExecutor{&sqliteExecutor{db: db}}, ""))
+	user := &customer{ID: 9}
+
+	assert.ErrorContains(t, manager.Send(user, &invoicePaid{Amount: 3, channels: []string{"database"}}), "probe failed")
+	_, err := manager.For(user)
+	assert.ErrorContains(t, err, "probe failed")
+	assert.ErrorContains(t, manager.MarkAllAsRead(user), "probe failed")
 }
