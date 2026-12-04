@@ -5,6 +5,8 @@ All notable changes to Go-Genesys are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-04
+
 ### Changed
 
 - **Faster queries and model loading.** Compiling a query costs about a
