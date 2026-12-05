@@ -75,7 +75,7 @@ func TestModelQueryVariants(t *testing.T) {
 	// Builder escape hatch shares state with the typed query.
 	q := database.Query[User]().Where("name", "Bob")
 	sqlStr, _ := q.Builder().ToSQL()
-	assert.Contains(t, sqlStr, `"users"`)
+	assert.Contains(t, sqlStr, "`users`")
 }
 
 func TestQueryOnExplicitExecutor(t *testing.T) {

@@ -1,0 +1,107 @@
+package auth
+
+import (
+	"errors"
+	"fmt"
+	"html"
+	"net/url"
+	"strings"
+
+	"{{.Module}}/app/models"
+
+	genesysauth "github.com/genesysflow/go-genesys/auth"
+	"github.com/genesysflow/go-genesys/container"
+	"github.com/genesysflow/go-genesys/contracts"
+	"github.com/genesysflow/go-genesys/database"
+	mailfacade "github.com/genesysflow/go-genesys/facades/mail"
+	"github.com/genesysflow/go-genesys/http"
+	"github.com/genesysflow/go-genesys/mail"
+)
+
+// RegisterRoutes builds the controller for this application and
+// registers the login, registration, logout and password-reset routes.
+// routes/web.go calls it:
+//
+//	appauth.RegisterRoutes(r)
+//
+// It runs when the routes are registered, after every provider has
+// booted, so a wiring mistake stops the application at start-up rather
+// than surfacing on the first login.
+func RegisterRoutes(r *http.Router) {
+	controller, err := New(r.App(), r)
+	if err != nil {
+		panic("auth: " + err.Error())
+	}
+	controller.Routes(r)
+}
+
+// New wires the controller to the application: the "web" session guard
+// WithAuth turns on, models.User, the password-reset broker over the
+// default database connection, and the default mailer for reset links.
+func New(app contracts.Application, router *http.Router) (*Controller, error) {
+	manager, err := container.Resolve[*genesysauth.Manager](app)
+	if err != nil {
+		return nil, fmt.Errorf("no auth manager: %w", err)
+	}
+	guard, err := manager.Guard(genesysauth.GuardWeb)
+	if err != nil {
+		return nil, fmt.Errorf("no web guard - add WithAuth(auth.NewORMUserProvider[models.User]()) in bootstrap/app.go: %w", err)
+	}
+	stateful, ok := guard.(genesysauth.StatefulGuard)
+	if !ok {
+		return nil, fmt.Errorf("the web guard (%T) cannot log users in", guard)
+	}
+
+	databases, err := container.Resolve[*database.Manager](app)
+	if err != nil {
+		return nil, fmt.Errorf("password resets need the database: %w", err)
+	}
+	connection := databases.Connection()
+	if err := connection.Error(); err != nil {
+		return nil, fmt.Errorf("password resets need the database: %w", err)
+	}
+
+	appURL := strings.TrimRight(app.GetConfig().GetString("app.url"), "/")
+
+	return &Controller{
+		Guard: stateful,
+		Users: genesysauth.NewORMUserProvider[models.User](),
+
+		Create: func(req *RegisterRequest, hashedPassword string) (genesysauth.Authenticatable, error) {
+			user := &models.User{Name: req.Name, Email: req.Email, Password: hashedPassword}
+			if err := database.Create(user); err != nil {
+				return nil, err
+			}
+			return user, nil
+		},
+
+		Passwords: genesysauth.NewPasswordBroker(connection.Driver(), connection, ""),
+
+		// With the log mailer config/mail.yaml defaults to, the link is
+		// written to the log rather than sent.
+		SendLink: func(email, token string) error {
+			path, err := router.URLFor("password.reset")
+			if err != nil {
+				return err
+			}
+			link := appURL + path + "?token=" + url.QueryEscape(token) + "&email=" + url.QueryEscape(email)
+			return mailfacade.Send(mail.NewMessage().
+				To(email).
+				Subject("Reset your password").
+				HTML(`<p><a href="` + html.EscapeString(link) + `">Choose a new password</a></p>`))
+		},
+
+		UpdatePassword: func(user genesysauth.Authenticatable, hashedPassword string) error {
+			account, ok := user.(*models.User)
+			if !ok {
+				return errNotOurUser
+			}
+			account.Password = hashedPassword
+			return database.Update(account)
+		},
+	}, nil
+}
+
+// errNotOurUser is returned when a reset lands on a user this
+// application did not create.
+var errNotOurUser = errors.New("auth: the user is not a *models.User")

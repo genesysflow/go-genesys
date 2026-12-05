@@ -5,6 +5,154 @@ All notable changes to Go-Genesys are documented here. The format follows
 
 ## [Unreleased]
 
+We built three applications on the framework: a server-rendered task tracker, a token-authenticated JSON API and a background-heavy uptime monitor. This release fixes what got in their way. Most of it is mistakes that went unnoticed until a request hit them, and that now stop the build, the boot or `genesys vet`.
+
+### Upgrading
+
+- **SQLite quotes identifiers with backticks.** A misspelt column is now an error (`no such column`) instead of SQLite's legacy fallback to a string literal, which returned empty results without complaint. Raw SQL you wrote is untouched. `_dqs=0` is available as an opt-in for databases without legacy views or triggers.
+- **SQLite stores times natively, in UTC** (`2026-12-03 23:30:00+00:00`), so `date()` and time comparisons work. Rows written in the old `time.String()` form still read back, but SQL still compares them as old-format text: an equality `Where` on one stops matching, and `date()`, ranges and cursor pagination can misplace them. Convert an existing database with the one-line `UPDATE` in `docs/database.md`, or keep the old format with `?_time_format=&_timezone=` in the DSN.
+- **More mistakes stop the boot:**
+  - a `queue.yaml` whose `default:` is missing or names no connection
+  - an unknown queue driver
+  - an invalid cron expression, `DailyAt`, or timezone
+  - a policy registered for the wrong model
+  - a relation `fk:`/`ok:`/`sk:` that is not a column
+  - a route file that fails while `serve` registers it
+- **A provider whose `Register` fails stops the boot**, instead of being logged.
+- **Configuration and route mistakes that now stop the boot:**
+  - an unknown cache, filesystem, mail, session or log driver (the error lists the valid ones)
+  - an smtp encryption other than `tls`, `starttls` or `none`
+  - a log channel with no driver, or an unknown `LOG_LEVEL` (the level is now case-insensitive)
+  - a log file or session directory that cannot be opened. Each used to fall back silently, to the console or to memory.
+  - a duplicate route name. Name API routes with `r.Name("api.")`: the API group adds no name prefix, so a web and an API `Resource` of the same name collide.
+  - an unknown guard or `DefaultGuard` named by a route file
+  - an unregistered policy guarding a route
+  - `middleware.Signed()` without `APP_KEY`
+  - a job field tagged anything other than `queue:"model"`
+- **A JSON body with a value of the wrong type for a field answers 422**, naming the field in the validation shape. It used to answer 400 without naming it; a body that is not JSON still answers 400.
+- **`queue.Dispatch*` facade functions return their error** instead of panicking.
+- **The application's own commands now build the HTTP kernel first.** So do `queue:work`, `schedule:*` and `db:seed`, so a mail or view they render can link to routes. A broken route file now fails them too.
+- **`LOG_LEVEL` and `LOG_CHANNEL` now reach the request log and the error handler.** They were ignored before.
+- **A request that arrives without a session and writes nothing to one gets no session cookie**, and nothing is stored. That covers API routes, `/up` and guest page views.
+- **Time-column cursors are encoded with their type.** Cursors issued earlier still work on model queries.
+- **`RedirectRoute` returns an error for a missing route parameter** instead of redirecting to `/x/:id`.
+- **A `*` in a `Dispatcher.Listen` name is a wildcard pattern.**
+- **`cli.Context`'s option and argument readers panic on a name the command does not declare.**
+- **JSON error bodies gain a `message` field.** No field is removed.
+
+### Added
+
+- **`testutil/apptest`.** `apptest.Boot(t, bootstrap.App)` boots the application exactly as `serve` does, against a private in-memory database with migrations run. Mail goes to an array mailer and jobs to a memory queue. `HTTP()` and `Browser()` give test clients. New projects and `make:test` use it.
+- **`providers.HTTPKernel`**, the one function that builds the HTTP kernel for `serve`, `route:list` and tests. Routes, `{{route}}`, the route facade and `*http.Kernel` now behave the same everywhere.
+- **Auth:**
+  - `WithPolicies(auth.PolicyFor[models.Post](&PostPolicy{}))` on the builder.
+  - `auth.AuthorizedModel[M](ctx, param)`, to reuse the model `auth.Authorize` already loaded.
+  - The guard constants `auth.GuardWeb`, `GuardAPI` and `GuardSanctum`.
+  - `TestCase.ActingAsToken(user, abilities...)`.
+- **Signed URLs:**
+  - With `APP_KEY` set, a `*urlsign.Signer` is bound in the container, with a `facades/urlsign` facade.
+  - `SignedURL` and `TemporarySignedURL` on the router, the context and the route facade sign a named route under `app.url`.
+  - `middleware.Signed()` validates them.
+- **Throttle:**
+  - `middleware.Throttle` uses the default cache store when `ThrottleConfig.Store` is nil (it used to panic).
+  - A store failure is logged, and `FailClosed` turns it into an error instead of letting the request through.
+- **Validation rules:** `rule.Date(layout)`, `rule.After` and `rule.Before`.
+- **`foundation.Application.AfterBoot`**, for checks that need every provider booted.
+- **Checked URLs:** `route.URLFor` and `ctx.URLFor` return an error for an unknown route or a missing parameter.
+- **`Router.ResourceParam(name, param, controller)` and `APIResourceParam`:** resource routes with a named parameter (`/posts/{post}`) that `BindModel` can read. The generated resource controllers use them.
+- **Events:**
+  - Wildcard listeners: `Listen("monitor.*")`.
+  - `AssertDispatchedEvent`/`DispatchedOfType` accept any event type.
+  - New `AssertNotDispatchedEvent[T]` and `AssertDispatchedEventCount[T]`.
+- **Notifications:**
+  - `notify.Fake(t)` / `Manager.Fake()` install the fake behind the facade.
+  - `notifications.CreateNotificationsTable` / `DropNotificationsTable` migration helpers.
+  - Feeds are kept apart by `notifiable_type` when the table has that column.
+- **HTTP client fakes:** `client.FakeAll(t)` fakes every outgoing request for one test, and `client.FakeContext(ctx, fake)` scopes a fake to a context.
+- **Queue:**
+  - `queue:work` prints a line per job (`--quiet` silences it).
+  - `Worker.OnJob` reports each job's outcome.
+- **Scheduling:**
+  - `Schedule.App()`, so a scheduled task can reach the container.
+  - `schedule:list` shows an invalid task as `INVALID`.
+- **Schema and query builder:**
+  - Schema column types `Date`, `JSON`, `UUID` and `Enum`.
+  - `GroupByRaw` and `OrHavingRaw`.
+  - Page-link helpers on every paginator: `HasMorePages`, `NextPageURL`, `PreviousPageURL`, `Window` and the rest.
+  - `query.ErrMalformedCursor`; a malformed cursor answers 400.
+- **`genesys` CLI:**
+  - The `genesys` binary runs every `make:*` generator without compiling the application, so generators still work while the app does not build.
+  - `genesys key:generate` runs from anywhere inside the project.
+- **`genesys vet` checks:**
+  - config keys and route names read through the facades
+  - route parameters passed to URL helpers
+  - template partials, components and `{{config}}` keys, and the layout named in `config/view.yaml`
+  - `BindModel`/`BindModelBy` parameters and columns, and `auth.Authorize` columns, including inside small helper closures
+  - duplicate route names
+  - `db.Table(...)` columns and columns inside `WhereHas` closures
+  - `rel:` keys, and `pivot:` tables when the migrations name them literally
+  - config sections and `config:"..."` tags against the YAML
+  - cron, `DailyAt` and timezone literals
+  - `Listen` event names
+  - `c.Option`/`c.Argument` names against the command's declarations
+  - `route.URLFor`, `ctx.URLFor`, `RedirectRoute`, `SignedURL` and `auth.AuthorizedModel`
+  - validation rule names in `validate:` tags and `rule.Custom`
+  - gate ability strings against the policy registered for the model
+  - `ctx.Param` names against the routes the handler serves
+
+  vet now prints paths relative to where it runs.
+
+### Changed
+
+- **Generators:**
+  - `make:migration` infers the table (`create_users_table` → `users`; `add_x_to_users_table` → `Table("users")`). It also takes `--create`/`--table`, and stamps migrations strictly increasing.
+  - `make:policy`, `make:factory` and `make:resource` take `--model` and reference the real model, so a second one compiles.
+  - `make:controller -r` writes an HTML resource controller, and `--api` a JSON one; both use `BindModel` and `ValidateRequest`.
+  - `make:model` takes `-m -f -c -s -p -r -a`.
+  - `make:request` writes typed rules.
+  - `make:enum --values=a,b` writes `Values()`/`IsValid()`.
+  - `make:command` writes a `cli.Command` with a colon name for `WithCommands`.
+  - `make:job` and `make:notification` keep the name you gave them.
+  - `make:test` writes an apptest test.
+- **`make:auth`:**
+  - It generates the User model, the users and password-reset migrations, the view config and a layout.
+  - Its wiring compiles.
+  - Registration keeps the name and rejects a duplicate email.
+  - "Remember me" works.
+  - Its templates link by route name.
+- **`genesys new`:**
+  - It adds `config/queue.yaml`, `cache.yaml` and `mail.yaml`, `database/schema/`, and `tests/app_test.go`, and sets `APP_KEY`.
+  - Its `.gitignore` covers the SQLite database.
+  - `genesys upgrade` adds missing scaffold files to existing projects and never overwrites.
+- **`serve` and the console:**
+  - `serve` defaults its port from `PORT` (including `.env`).
+  - A failed command prints its error once, without the usage text.
+- **Debug pages:** they carry a stack trace only for server errors.
+- **The "CSRF protection is off" warning** is logged once, on the first web request, rather than by every console command.
+- **Test output:** `AssertSee` failures show the page's content, not its first 200 bytes.
+- **SQLite connections:** they get a 5-second `busy_timeout`, and `foreign_keys` on every pooled connection.
+- **Same-second migrations:** they run in `WithMigrations` order.
+- **The scheduler's cache store:** it uses the configured store. It used to build a memory store before the cache was configured.
+- **Example application:** it registers its policy with `WithPolicies`. Its auth flow now matches `make:auth`: it stores the registered name, rejects a duplicate email, and honours remember-me.
+
+### Fixed
+
+- **Application providers:** an application's `providers.AppServiceProvider` (the one `genesys new` scaffolds) never had its `Boot` called, because the framework's provider of the same printed name had already booted.
+- **`serve` and broken route files:** `serve` started with routes missing when a route file failed to register (a template route typo, an unknown middleware, a bad `auth.Authorize`). It now refuses to start, as `route:list` already did.
+- **Eager loading:** `With()` loaded nothing for a relation whose key is nullable (`*int64`, `sql.NullInt64`).
+- **Invalid schedules:** a task with an invalid schedule was listed as `* * * * *` and never ran.
+- **Missing or misspelt queue configuration:** it ran every job inline in the dispatching process.
+- **`ActingAs`:**
+  - It did not get past `auth.Authenticated`.
+  - It authenticated every other client on the same kernel too.
+- **Cursor pagination on SQLite time columns:** it compared the cursor's text with the stored text and skipped or repeated rows.
+- **`hash.SetDefaultCost`:** it is now safe to call while hashing.
+- **Views with no router bound:** `{{route}}` silently rendered `""`. It is now an error.
+- **Documentation:**
+  - `HandleContext` does not replace `Handle`.
+  - Personal access tokens use the `sanctum` guard, not `api`.
+  - Builder applications register commands with `WithCommands`.
+
 ## [1.7.0] - 2026-12-04
 
 ### Added

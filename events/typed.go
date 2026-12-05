@@ -34,7 +34,7 @@ func typeName[T any]() string {
 //	    return sendWelcomeEmail(e.User)
 //	})
 func Listen[T any](d *Dispatcher, listener func(event *T) error) {
-	d.Listen(typeName[T](), func(event Event) error {
+	d.listen(typeName[T](), func(event Event) error {
 		typed, ok := any(event).(*typedEvent[T])
 		if ok {
 			return listener(typed.payload)
@@ -44,7 +44,7 @@ func Listen[T any](d *Dispatcher, listener func(event *T) error) {
 			return listener(direct)
 		}
 		return fmt.Errorf("events: listener for %s received %T", typeName[T](), event)
-	})
+	}, false)
 }
 
 // typedEvent adapts an arbitrary struct to the Event interface.
@@ -54,6 +54,23 @@ type typedEvent[T any] struct {
 }
 
 func (e *typedEvent[T]) Name() string { return e.name }
+
+func (e *typedEvent[T]) payloadValue() any { return e.payload }
+
+// Payload returns what was dispatched: the struct Emit sent - an event
+// need not implement Event - or the Event itself. A listener registered
+// by name or pattern, which receives the Event, reads the struct with it:
+//
+//	dispatcher.Listen("example.com/app/events.*", func(event events.Event) error {
+//	    if down, ok := events.Payload(event).(*appevents.MonitorDown); ok { ... }
+//	    return nil
+//	})
+func Payload(event Event) any {
+	if wrapped, ok := event.(interface{ payloadValue() any }); ok {
+		return wrapped.payloadValue()
+	}
+	return event
+}
 
 // Emit dispatches a typed event; the struct does not need to implement
 // Event:

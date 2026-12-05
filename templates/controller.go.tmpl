@@ -1,68 +1,140 @@
 package {{.Package}}
 
 import (
-	"github.com/genesysflow/go-genesys/contracts"
+	"{{.Module}}/app/models"
+
+	"github.com/genesysflow/go-genesys/database"
 	"github.com/genesysflow/go-genesys/http"
+	"github.com/genesysflow/go-genesys/validation"
 )
+{{with .R}}
+// {{$.Name}}Controller serves the HTML pages for models.{{.Model}}. Register
+// its routes in routes/web.go:
+//
+//	r.ResourceParam("{{.Plural}}", "{{.Param}}", &controllers.{{$.Name}}Controller{})
+//
+// which declares {{.Plural}}.index (GET /{{.Plural}}), .create (GET
+// /{{.Plural}}/create), .store (POST /{{.Plural}}), .show (GET
+// /{{.Plural}}/{ {{- .Param -}} }), .edit (GET /{{.Plural}}/{ {{- .Param -}} }/edit), .update (PUT
+// and PATCH /{{.Plural}}/{ {{- .Param -}} }) and .destroy (DELETE /{{.Plural}}/{ {{- .Param -}} }).
+//
+// An HTML form can only GET or POST: give the edit and delete forms
+// {{"{{"}}method_field "PUT"{{"}}"}} or {{"{{"}}method_field "DELETE"{{"}}"}}, and add
+// middleware.PreRouting(httpmw.MethodOverride()) in bootstrap/app.go.
+type {{$.Name}}Controller struct{}
 
-// {{.Name}}Controller handles {{.LowerName}} related requests.
-type {{.Name}}Controller struct {
-	*http.Controller
-}
+var _ http.ResourceController = (*{{$.Name}}Controller)(nil)
 
-// New{{.Name}}Controller creates a new {{.Name}}Controller.
-func New{{.Name}}Controller(app contracts.Application) *{{.Name}}Controller {
-	return &{{.Name}}Controller{
-		Controller: http.NewController(app),
+// Index lists the {{.Label}}s: GET /{{.Plural}}.
+func (c *{{$.Name}}Controller) Index(ctx *http.Context) error {
+	page, err := database.Query[models.{{.Model}}]().Paginate(ctx.QueryInt("page", 1), 15)
+	if err != nil {
+		return err
 	}
+	return ctx.View("{{.Plural}}.index", map[string]any{"{{.PluralGo}}": page.Data, "page": page})
 }
 
-// Index handles GET /{{.RouteName}}
-func (c *{{.Name}}Controller) Index(ctx *http.Context) error {
-	// List all {{.LowerName}}s
-	return c.Success(ctx, map[string]any{
-		"message": "{{.Name}} index",
-	})
+// Create renders the form for a new {{.Label}}: GET /{{.Plural}}/create.
+func (c *{{$.Name}}Controller) Create(ctx *http.Context) error {
+	return ctx.View("{{.Plural}}.create")
 }
 
-// Show handles GET /{{.RouteName}}/:id
-func (c *{{.Name}}Controller) Show(ctx *http.Context) error {
-	id := ctx.Param("id")
+// Store validates and saves a new {{.Label}}: POST /{{.Plural}}. A
+// validation failure never reaches past ValidateRequest: the browser is
+// sent back to the form with its input and the messages.
+func (c *{{$.Name}}Controller) Store(ctx *http.Context) error {
+	req, err := http.ValidateRequest[Store{{$.Name}}Request](ctx)
+	if err != nil {
+		return err
+	}
 
-	// Find {{.LowerName}} by ID
-	return c.Success(ctx, map[string]any{
-		"message": "{{.Name}} show",
-		"id":      id,
-	})
+	{{.Local}} := &models.{{.Model}}{}
+	req.Fill({{.Local}})
+	if err := database.Create({{.Local}}); err != nil {
+		return err
+	}
+
+	return ctx.RedirectToRoute("{{.Plural}}.index").With("status", "{{.Model}} created.").Send()
 }
 
-// Store handles POST /{{.RouteName}}
-func (c *{{.Name}}Controller) Store(ctx *http.Context) error {
-	// Create new {{.LowerName}}
-	return c.Created(ctx, map[string]any{
-		"message": "{{.Name}} created",
-	})
+// Show renders one {{.Label}}: GET /{{.Plural}}/{ {{- .Param -}} }. A missing one is a 404.
+func (c *{{$.Name}}Controller) Show(ctx *http.Context) error {
+	{{.Local}}, err := http.BindModel[models.{{.Model}}](ctx, "{{.Param}}")
+	if err != nil {
+		return err
+	}
+	return ctx.View("{{.Plural}}.show", map[string]any{"{{.Var}}": {{.Local}}})
 }
 
-// Update handles PUT/PATCH /{{.RouteName}}/:id
-func (c *{{.Name}}Controller) Update(ctx *http.Context) error {
-	id := ctx.Param("id")
-
-	// Update {{.LowerName}} by ID
-	return c.Success(ctx, map[string]any{
-		"message": "{{.Name}} updated",
-		"id":      id,
-	})
+// Edit renders the edit form: GET /{{.Plural}}/{ {{- .Param -}} }/edit.
+func (c *{{$.Name}}Controller) Edit(ctx *http.Context) error {
+	{{.Local}}, err := http.BindModel[models.{{.Model}}](ctx, "{{.Param}}")
+	if err != nil {
+		return err
+	}
+	return ctx.View("{{.Plural}}.edit", map[string]any{"{{.Var}}": {{.Local}}})
 }
 
-// Destroy handles DELETE /{{.RouteName}}/:id
-func (c *{{.Name}}Controller) Destroy(ctx *http.Context) error {
-	id := ctx.Param("id")
+// Update saves an edit: PUT /{{.Plural}}/{ {{- .Param -}} }.
+func (c *{{$.Name}}Controller) Update(ctx *http.Context) error {
+	{{.Local}}, err := http.BindModel[models.{{.Model}}](ctx, "{{.Param}}")
+	if err != nil {
+		return err
+	}
+	req, err := http.ValidateRequest[Update{{$.Name}}Request](ctx)
+	if err != nil {
+		return err
+	}
 
-	// Delete {{.LowerName}} by ID
-	return c.Success(ctx, map[string]any{
-		"message": "{{.Name}} deleted",
-		"id":      id,
-	})
+	req.Fill({{.Local}})
+	if err := database.Update({{.Local}}); err != nil {
+		return err
+	}
+
+	return ctx.RedirectToRoute("{{.Plural}}.index").With("status", "{{.Model}} updated.").Send()
 }
 
+// Destroy deletes a {{.Label}}: DELETE /{{.Plural}}/{ {{- .Param -}} }.
+func (c *{{$.Name}}Controller) Destroy(ctx *http.Context) error {
+	{{.Local}}, err := http.BindModel[models.{{.Model}}](ctx, "{{.Param}}")
+	if err != nil {
+		return err
+	}
+	if err := database.DeleteModel({{.Local}}); err != nil {
+		return err
+	}
+
+	return ctx.RedirectToRoute("{{.Plural}}.index").With("status", "{{.Model}} deleted.").Send()
+}
+
+// Store{{$.Name}}Request is the create form. Name each field by pointer
+// in Rules, so a renamed field is a compile error:
+//
+//	Title string `json:"title" form:"title"`
+//
+//	validation.Field(&r.Title, rule.Required(), rule.Max(255)),
+type Store{{$.Name}}Request struct{}
+
+// Rules validates the form.
+func (r *Store{{$.Name}}Request) Rules() validation.Rules {
+	return validation.Rules{}
+}
+
+// Fill copies the validated fields onto the {{.Label}}.
+func (r *Store{{$.Name}}Request) Fill({{.Local}} *models.{{.Model}}) {
+	// {{.Local}}.Title = r.Title
+}
+
+// Update{{$.Name}}Request is the edit form.
+type Update{{$.Name}}Request struct{}
+
+// Rules validates the form.
+func (r *Update{{$.Name}}Request) Rules() validation.Rules {
+	return validation.Rules{}
+}
+
+// Fill copies the validated fields onto the {{.Label}}.
+func (r *Update{{$.Name}}Request) Fill({{.Local}} *models.{{.Model}}) {
+	// {{.Local}}.Title = r.Title
+}
+{{end}}

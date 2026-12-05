@@ -1,7 +1,11 @@
 package cache
 
 import (
+	"errors"
 	"fmt"
+	"slices"
+	"sort"
+	"strings"
 	"sync"
 )
 
@@ -151,4 +155,48 @@ func (m *Manager) Register(name string, store Store) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.stores[name] = store
+}
+
+// cacheDrivers are the drivers a configured store may name.
+var cacheDrivers = []string{"memory", "file", "redis"}
+
+// CheckConfig reports what the configuration names that does not exist:
+// a store whose driver is not one of memory, file and redis, and a
+// default store that is neither configured nor registered. A store
+// registered by name with Register needs no driver, so its configuration
+// is not checked. Every problem is reported, not only the first.
+//
+// Nothing is built or connected: a store whose driver is right but whose
+// redis is down still fails on first use.
+func (m *Manager) CheckConfig() error {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	names := make([]string, 0, len(m.configs))
+	for name := range m.configs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	var problems []error
+	for _, name := range names {
+		if _, registered := m.stores[name]; registered {
+			continue
+		}
+		driver := m.configs[name].Driver
+		if driver == "" || slices.Contains(cacheDrivers, driver) {
+			continue
+		}
+		problems = append(problems, fmt.Errorf("cache: cache store %q has unknown driver %q (one of %s)",
+			name, driver, strings.Join(cacheDrivers, ", ")))
+	}
+
+	_, configured := m.configs[m.defaultStore]
+	_, registered := m.stores[m.defaultStore]
+	if !configured && !registered && m.defaultStore != "memory" {
+		problems = append(problems, fmt.Errorf(
+			"cache: cache.default names store %q, which is not configured (stores: %s; memory needs no configuration)",
+			m.defaultStore, strings.Join(names, ", ")))
+	}
+	return errors.Join(problems...)
 }

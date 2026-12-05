@@ -58,6 +58,14 @@ type order struct {
 	raw       string
 }
 
+// group is one GROUP BY entry: a column, quoted as an identifier, or a
+// raw expression with its bindings.
+type group struct {
+	column string
+	raw    string
+	values []any
+}
+
 // Builder is a fluent SQL query builder.
 type Builder struct {
 	executor Executor
@@ -68,7 +76,7 @@ type Builder struct {
 	distinct bool
 	joins    []join
 	wheres   []where
-	groups   []string
+	groups   []group
 	havings  []where
 	orders   []order
 	limit    int
@@ -98,7 +106,7 @@ func (b *Builder) Clone() *Builder {
 	clone.columns = append([]selectColumn(nil), b.columns...)
 	clone.joins = append([]join(nil), b.joins...)
 	clone.wheres = append([]where(nil), b.wheres...)
-	clone.groups = append([]string(nil), b.groups...)
+	clone.groups = append([]group(nil), b.groups...)
 	clone.havings = append([]where(nil), b.havings...)
 	clone.unions = append([]unionPart(nil), b.unions...)
 	clone.orders = append([]order(nil), b.orders...)
@@ -292,7 +300,22 @@ func (b *Builder) RightJoin(table, first, operator, second string) *Builder {
 
 // GroupBy adds GROUP BY columns.
 func (b *Builder) GroupBy(columns ...string) *Builder {
-	b.groups = append(b.groups, columns...)
+	for _, column := range columns {
+		b.groups = append(b.groups, group{column: column})
+	}
+	return b
+}
+
+// GroupByRaw adds a raw GROUP BY expression with ? placeholders -
+// Laravel's groupByRaw - for grouping by something other than a column:
+//
+//	db.Table("clicks").
+//	    SelectRaw("date(created_at) AS day", "COUNT(*) AS clicks").
+//	    GroupByRaw("date(created_at)")
+//
+// Its bindings go after the WHERE clause's and before HAVING's.
+func (b *Builder) GroupByRaw(rawSQL string, bindings ...any) *Builder {
+	b.groups = append(b.groups, group{raw: rawSQL, values: bindings})
 	return b
 }
 
@@ -316,6 +339,12 @@ func (b *Builder) Having(column string, args ...any) *Builder {
 // HavingRaw adds a raw HAVING clause with ? placeholders.
 func (b *Builder) HavingRaw(rawSQL string, bindings ...any) *Builder {
 	b.havings = append(b.havings, where{kind: whereRaw, boolean: "AND", rawSQL: rawSQL, values: bindings})
+	return b
+}
+
+// OrHavingRaw adds a raw HAVING clause joined with OR.
+func (b *Builder) OrHavingRaw(rawSQL string, bindings ...any) *Builder {
+	b.havings = append(b.havings, where{kind: whereRaw, boolean: "OR", rawSQL: rawSQL, values: bindings})
 	return b
 }
 

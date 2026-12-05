@@ -19,9 +19,34 @@ still renders as 404.
 
 ## Content negotiation
 
-- API clients (`Accept: application/json`, AJAX) receive JSON:
-  `{"success": false, "error": "...", "status": 404}`
+- API clients (`Accept: application/json`, AJAX) receive JSON (below).
 - Browsers (`Accept: text/html`) receive a styled HTML error page.
+
+An error a handler returns reaches an API client in one of two JSON
+shapes. Every error except a failed validation:
+
+```json
+{"success": false, "error": "User not found", "message": "User not found", "status": 404}
+```
+
+A failed validation, Laravel's 422 shape (see below):
+
+```json
+{"message": "The given data was invalid.", "errors": {"email": ["..."]}}
+```
+
+`message` is in both, so a client can show `message` whatever went wrong;
+`error` and `status` remain for clients that read them. A few middleware
+answer for themselves before a handler runs, with
+`{"error": "...", "message": "..."}` and no `status`: a CSRF mismatch
+(403), the rate limiter (429), the request timeout (408), and a panic
+when no error handler is bound (500). `middleware.Throttle`'s 429 is
+`{"message": "Too Many Requests"}`. The helpers that write an error
+themselves carry `message` too: `Controller.Error`
+(`{"success": false, "error": ..., "message": ...}`, with `errors` when
+given), and `ctx.BadRequest`, `ctx.Unauthorized`, `ctx.Forbidden`,
+`ctx.NotFound`, `ctx.InternalServerError` and `ctx.AbortWithError`
+(`{"error": ..., "message": ...}`).
 
 ## Validation errors
 
@@ -46,10 +71,13 @@ and its input flashed, as with a form request.
 
 ## Debug mode
 
-With `APP_DEBUG=true`, responses include the underlying error and a stack
-trace (captured at the point of failure when the error was wrapped with
-`errors.WithStack`). In production both are logged, never returned —
-internal error text routinely leaks SQL, paths, and hostnames.
+With `APP_DEBUG=true`, responses include the underlying error
+(`exception` in JSON) and, for a server error (5xx), a stack trace
+(`stack`, captured at the point of failure when the error was wrapped with
+`errors.WithStack`). A client error - a 404, a 403 - carries no stack: it
+would show the code that refused the request, which says nothing about
+it. In production neither is returned, only logged — internal error text
+routinely leaks SQL, paths, and hostnames.
 
 ## Reporting
 

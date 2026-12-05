@@ -1,22 +1,27 @@
 package console
 
-import (
-	"github.com/genesysflow/go-genesys/contracts"
-	"github.com/spf13/cobra"
-)
+import "github.com/genesysflow/go-genesys/console/cli"
 
-// {{.Name}}Command creates the {{.LowerName}} command. Register it in
+// {{.Name}}Command is the {{.Command}} command. Register it in
 // bootstrap/app.go:
 //
-//	WithCobra(func(app contracts.Application, root *cobra.Command) {
-//	    root.AddCommand(console.{{.Name}}Command(app))
-//	})
-func {{.Name}}Command(app contracts.Application) *cobra.Command {
-	return &cobra.Command{
-		Use:   "{{.LowerName}}",
-		Short: "Describe the {{.LowerName}} command",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			// Command logic here.
+//	WithCommands(console.{{.Name}}Command())
+//
+// and run it with `go run . {{.Command}}`.
+func {{.Name}}Command() *cli.Command {
+	return &cli.Command{
+		Name:        "{{.Command}}",
+		Description: "Describe what {{.Command}} does",
+		Arguments: []cli.Argument{
+			// {Name: "id", Description: "The record to act on", Required: true},
+		},
+		Options: []cli.Option{
+			// {Name: "force", Description: "Skip the confirmation"},
+		},
+		Handle: func(c *cli.Context) error {
+			// c.Argument("id"), c.BoolOption("force"), and c.App() for
+			// the application's services.
+			c.Info("{{.Command}} done.")
 			return nil
 		},
 	}

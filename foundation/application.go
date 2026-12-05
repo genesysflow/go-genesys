@@ -4,6 +4,7 @@ package foundation
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -42,6 +43,7 @@ type Application struct {
 
 	bootingCallbacks    []func(contracts.Application)
 	bootedCallbacks     []func(contracts.Application)
+	bootChecks          []func(contracts.Application) error
 	terminatingCallback []func(context.Context, contracts.Application)
 
 	mu sync.RWMutex
@@ -234,12 +236,7 @@ func (app *Application) Register(provider contracts.ServiceProvider) error {
 	app.mu.Lock()
 	defer app.mu.Unlock()
 
-	// Get provider name for tracking
-	t := reflect.TypeOf(provider)
-	if t.Kind() == reflect.Ptr {
-		t = t.Elem()
-	}
-	providerName := t.PkgPath() + "." + t.Name()
+	providerName := providerKey(provider)
 
 	// Check if already registered
 	if app.providers.IsRegistered(providerName) {
@@ -280,9 +277,26 @@ func (app *Application) Register(provider contracts.ServiceProvider) error {
 	return nil
 }
 
+// providerKey identifies a provider's type by its full package path, the
+// key every registered and booted check uses. A printed type name
+// (reflect's String) is not unique: an application's
+// providers.AppServiceProvider prints exactly like the framework's, and
+// keyed that way the application's provider was taken for the framework's
+// - already booted - and its Boot never ran.
+func providerKey(provider contracts.ServiceProvider) string {
+	t := reflect.TypeOf(provider)
+	if t.Kind() == reflect.Ptr {
+		t = t.Elem()
+	}
+	if t.PkgPath() == "" {
+		return t.String()
+	}
+	return t.PkgPath() + "." + t.Name()
+}
+
 // bootProvider boots a single provider.
 func (app *Application) bootProvider(provider contracts.ServiceProvider) error {
-	providerName := reflect.TypeOf(provider).String()
+	providerName := providerKey(provider)
 
 	if app.providers.IsBooted(providerName) {
 		return nil
@@ -335,6 +349,22 @@ func (app *Application) Boot() error {
 		}
 	}
 
+	// Every provider has now had its say - a custom cache store, a disk
+	// driver an application provider adds - so what the configuration
+	// names can be checked against everything that exists.
+	app.mu.RLock()
+	checks := slices.Clone(app.bootChecks)
+	app.mu.RUnlock()
+	var problems []error
+	for _, check := range checks {
+		if err := check(app); err != nil {
+			problems = append(problems, err)
+		}
+	}
+	if err := errors.Join(problems...); err != nil {
+		return err
+	}
+
 	app.mu.Lock()
 	app.booted = true
 
@@ -372,6 +402,29 @@ func (app *Application) Booted(callback func(contracts.Application)) {
 	}
 
 	app.bootedCallbacks = append(app.bootedCallbacks, callback)
+}
+
+// AfterBoot registers a check that runs once every provider has booted,
+// before the application counts as booted: an error from it fails Boot.
+// A provider uses it to check configuration against what the providers
+// after it may still add - a cache store an application provider
+// registers, a filesystem driver it extends. On an application that has
+// already booted, the check runs at once and its error is returned.
+//
+// It is not part of contracts.Application; a provider asserts for it:
+//
+//	if checker, ok := app.(interface {
+//	    AfterBoot(func(contracts.Application) error) error
+//	}); ok { ... }
+func (app *Application) AfterBoot(check func(contracts.Application) error) error {
+	app.mu.Lock()
+	if app.booted {
+		app.mu.Unlock()
+		return check(app)
+	}
+	app.bootChecks = append(app.bootChecks, check)
+	app.mu.Unlock()
+	return nil
 }
 
 // Terminating registers a callback to be run during termination.
@@ -424,7 +477,7 @@ func (app *Application) TerminateWithContext(ctx context.Context) error {
 func (app *Application) Make(name string) (any, error) {
 	// Check for deferred provider
 	if provider, ok := app.providers.GetDeferred(name); ok {
-		providerName := reflect.TypeOf(provider).String()
+		providerName := providerKey(provider)
 		if !app.providers.IsRegistered(providerName) {
 			if err := provider.Register(app); err != nil {
 				return nil, err

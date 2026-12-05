@@ -1,13 +1,18 @@
 package events
 
-// {{.Name}} is an application event. Dispatch it with:
+// {{.Name}} is an application event. Any struct is an event: its name is
+// its type's, so it needs no Name method. Dispatch it with:
 //
-//	events.Emit(dispatcher, &{{.Name}}{ /* fields */ })
+//	events.Emit(dispatcher, &events.{{.Name}}{ /* fields */ })
+//
+// and listen for it in bootstrap/app.go, the listener's parameter
+// checked by the compiler:
+//
+//	WithEvents(func(dispatcher *events.Dispatcher) {
+//	    events.Listen(dispatcher, listeners.Handle{{.Name}}) // func(*events.{{.Name}}) error
+//	})
+//
+// make:listener Handle{{.Name}} --event {{.Name}} writes that listener.
 type {{.Name}} struct {
-	// Add event payload fields here.
-}
-
-// Name returns the event name.
-func (e *{{.Name}}) Name() string {
-	return "{{.LowerName}}"
+	// Add the event's payload fields here.
 }

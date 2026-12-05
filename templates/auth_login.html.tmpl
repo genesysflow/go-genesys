@@ -1,5 +1,5 @@
 <!-- Sign in -->
-<form method="POST" action="/login">
+<form method="POST" action="{{"{{"}}route "login"{{"}}"}}">
   {{"{{"}}csrf_field .csrf_token{{"}}"}}
 
   {{"{{"}}if .session{{"}}"}}{{"{{"}}with .session.GetString "status"{{"}}"}}<p class="status">{{"{{"}}.{{"}}"}}</p>{{"{{"}}end{{"}}"}}{{"{{"}}end{{"}}"}}
@@ -15,5 +15,5 @@
   <label><input name="remember" type="checkbox" value="1"> Remember me</label>
 
   <button type="submit">Sign in</button>
-  <a href="/forgot-password">Forgot your password?</a>
+  <a href="{{"{{"}}route "password.request"{{"}}"}}">Forgot your password?</a>
 </form>

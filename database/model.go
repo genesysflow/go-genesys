@@ -445,6 +445,7 @@ var (
 	originalHolderType = reflect.TypeFor[originalHolder]()
 	scannerType        = reflect.TypeFor[sql.Scanner]()
 	timeType           = reflect.TypeFor[time.Time]()
+	nullTimeType       = reflect.TypeFor[sql.NullTime]()
 )
 
 // assignKind says how a scanned value reaches a field. The common cases
@@ -527,6 +528,9 @@ func (f *fieldMeta) assignValue(field reflect.Value, value any) error {
 }
 
 // timeFormats are the layouts tried when a driver returns timestamps as text.
+// The last is Go's time.String() form, which SQLite connections wrote
+// before they were given _time_format=sqlite: databases still hold rows
+// in it, so it stays readable (parseTimeText drops a monotonic suffix).
 var timeFormats = []string{
 	time.RFC3339Nano,
 	time.RFC3339,
@@ -534,6 +538,22 @@ var timeFormats = []string{
 	"2006-01-02 15:04:05.999999999",
 	"2006-01-02 15:04:05",
 	"2006-01-02",
+	"2006-01-02 15:04:05.999999999 -0700 MST",
+}
+
+// parseTimeText parses a timestamp a driver returned as text.
+func parseTimeText(v string) (time.Time, bool) {
+	// time.String() appends the monotonic clock reading (" m=+0.401")
+	// to a time that carries one; it is not part of the instant.
+	if i := strings.Index(v, " m="); i > 0 {
+		v = v[:i]
+	}
+	for _, layout := range timeFormats {
+		if parsed, err := time.Parse(layout, v); err == nil {
+			return parsed, true
+		}
+	}
+	return time.Time{}, false
 }
 
 // assignValue assigns a driver value to a struct field, converting between
@@ -554,16 +574,21 @@ func assignValue(field reflect.Value, value any) error {
 			field.Set(reflect.ValueOf(v))
 			return nil
 		case string:
-			for _, layout := range timeFormats {
-				if parsed, err := time.Parse(layout, v); err == nil {
-					field.Set(reflect.ValueOf(parsed))
-					return nil
-				}
+			if parsed, ok := parseTimeText(v); ok {
+				field.Set(reflect.ValueOf(parsed))
+				return nil
 			}
 			return fmt.Errorf("cannot parse time %q", v)
 		case int64:
 			field.Set(reflect.ValueOf(time.Unix(v, 0)))
 			return nil
+		}
+	}
+
+	// sql.NullTime cannot scan text itself; give it the parsed time.
+	if text, ok := value.(string); ok && field.Type() == nullTimeType {
+		if parsed, ok := parseTimeText(text); ok {
+			value = parsed
 		}
 	}
 

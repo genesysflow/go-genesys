@@ -1,21 +1,38 @@
 package enums
 
-// {{.Name}} is a string enum stored as a column value.
+import "slices"
+
+// {{.Name}} is a string enum. It is stored in a string column as its value,
+// so a model field can be one directly:
+//
+//	Status enums.{{.Name}} `db:"status" json:"status"`
+//
+// and a form request accepts only its values with:
+//
+//	validation.Field(&r.Status, rule.Required(), rule.In(enums.{{.Name}}Values()...))
 type {{.Name}} string
 
 // The values {{.Name}} may take.
 const (
-	{{.Name}}Unknown {{.Name}} = "unknown"
+{{- range .Values}}
+	{{index . 0}} {{$.Name}} = "{{index . 1}}"
+{{- else}}
+	// {{.Name}}Draft {{.Name}} = "draft"
+{{- end}}
 )
 
-// Valid reports whether the value is one this enum defines.
-func (e {{.Name}}) Valid() bool {
-	switch e {
-	case {{.Name}}Unknown:
-		return true
-	default:
-		return false
+// {{.Name}}Values lists every value, in declaration order.
+func {{.Name}}Values() []{{.Name}} {
+	return []{{.Name}}{
+	{{- range .Values}}
+		{{index . 0}},
+	{{- end}}
 	}
+}
+
+// IsValid reports whether the value is one this enum defines.
+func (e {{.Name}}) IsValid() bool {
+	return slices.Contains({{.Name}}Values(), e)
 }
 
 // String renders the enum value.

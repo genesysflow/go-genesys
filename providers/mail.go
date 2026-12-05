@@ -3,6 +3,8 @@ package providers
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/sesv2"
@@ -39,7 +41,17 @@ func (p *MailServiceProvider) Register(app contracts.Application) error {
 	return nil
 }
 
+// mailDrivers are the drivers mail.driver may name.
+var mailDrivers = []string{"smtp", "ses", "resend", "log", "array"}
+
+// mailEncryptions are the values mail.encryption may take for smtp; empty
+// means starttls.
+var mailEncryptions = []string{"", "tls", "starttls", "none"}
+
 // Boot builds the configured mailer.
+//
+// No mail.driver means the log driver. An unknown driver, or an smtp
+// encryption other than tls, starttls and none, stops the boot.
 func (p *MailServiceProvider) Boot(app contracts.Application) error {
 	cfg := mail.Config{}
 	if p.Config != nil {
@@ -61,6 +73,11 @@ func (p *MailServiceProvider) Boot(app contracts.Application) error {
 	var mailer mail.Mailer
 	switch cfg.Driver {
 	case "smtp":
+		// Anything but tls and starttls connects in plain text, so a
+		// misspelt starttls would send every message unencrypted.
+		if !slices.Contains(mailEncryptions, cfg.Encryption) {
+			return fmt.Errorf("mail: mail.encryption is %q, which is not an encryption (one of tls, starttls, none)", cfg.Encryption)
+		}
 		mailer = mail.NewSMTPMailer(cfg)
 	case "ses":
 		client, err := sesClient(cfg)
@@ -75,10 +92,15 @@ func (p *MailServiceProvider) Boot(app contracts.Application) error {
 		mailer = mail.NewResendMailer(cfg)
 	case "array":
 		mailer = mail.NewArrayMailer(cfg)
-	default:
+	case "log", "":
 		// Log driver is the safe default: no mail leaves the machine.
 		logger, _ := container.Resolve[contracts.Logger](app)
 		mailer = mail.NewLogMailer(cfg, logger)
+	default:
+		// A misspelt driver used to become the log driver: every message
+		// written to the log, none sent, and nothing to say so.
+		return fmt.Errorf("mail: mail.driver is %q, which is not a mail driver (one of %s)",
+			cfg.Driver, strings.Join(mailDrivers, ", "))
 	}
 
 	app.BindValue("mailer", mailer)

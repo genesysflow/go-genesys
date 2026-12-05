@@ -15,8 +15,8 @@ import (
 //	controller := &auth.Controller{
 //	    Guard:  sessionGuard,
 //	    Users:  userProvider,
-//	    Create: func(email, hashed string) (genesysauth.Authenticatable, error) {
-//	        user := &models.User{Email: email, Password: hashed}
+//	    Create: func(req *auth.RegisterRequest, hashed string) (genesysauth.Authenticatable, error) {
+//	        user := &models.User{Name: req.Name, Email: req.Email, Password: hashed}
 //	        return user, database.Create(user)
 //	    },
 //	    UpdatePassword: func(user genesysauth.Authenticatable, hashed string) error {
@@ -36,9 +36,10 @@ type Controller struct {
 	// Users looks users up, for the password-reset flow.
 	Users genesysauth.UserProvider
 
-	// Create persists a newly registered user. The framework does not
-	// know your user model, so registration goes through here.
-	Create func(email, hashedPassword string) (genesysauth.Authenticatable, error)
+	// Create persists a newly registered user from the validated form.
+	// The framework does not know your user model, so registration goes
+	// through here.
+	Create func(req *RegisterRequest, hashedPassword string) (genesysauth.Authenticatable, error)
 
 	// Passwords issues and consumes password-reset tokens. Leave it nil
 	// to disable the reset flow.
@@ -62,6 +63,12 @@ type Controller struct {
 	// is better than nothing but resets on restart and does not hold
 	// across instances - pass the application's cache store instead.
 	Limiter cache.Store
+}
+
+// rememberingGuard is a guard that can keep a login past the session -
+// *auth.SessionGuard.
+type rememberingGuard interface {
+	Remember(ctx *http.Context, user genesysauth.Authenticatable) error
 }
 
 // home returns the post-login destination.
@@ -95,6 +102,19 @@ func (c *Controller) Login(ctx *http.Context) error {
 			WithErrors(map[string][]string{"email": {"These credentials do not match our records."}}).
 			WithInput().
 			Send()
+	}
+
+	// "Remember me": a cookie that signs the user back in once the
+	// session has ended. The session guard supports it; a guard that
+	// does not is a wiring mistake worth hearing about.
+	if req.Remember {
+		remembering, ok := c.Guard.(rememberingGuard)
+		if !ok {
+			return fmt.Errorf("auth: the guard %T cannot remember a login", c.Guard)
+		}
+		if err := remembering.Remember(ctx, user); err != nil {
+			return err
+		}
 	}
 
 	// A fresh session id after login, so a session fixed before it
@@ -143,7 +163,7 @@ func (c *Controller) Register(ctx *http.Context) error {
 		return err
 	}
 
-	user, err := c.Create(req.Email, hashed)
+	user, err := c.Create(req, hashed)
 	if err != nil {
 		return err
 	}

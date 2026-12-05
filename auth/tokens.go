@@ -415,6 +415,27 @@ func (g *PersonalAccessTokenGuard) TokenFromRequest(ctx *http.Context) string {
 
 // User returns the authenticated user, or nil.
 func (g *PersonalAccessTokenGuard) User(ctx *http.Context) Authenticatable {
+	// In a test, the user a TestCase's ActingAs names comes first, holding
+	// a token that exists only for the request: with every ability, or
+	// with exactly those ActingAsToken gave it.
+	if user, abilities, ok := actingUser(ctx); ok {
+		if TokenFrom(ctx) == nil {
+			if abilities == nil {
+				abilities = []string{"*"}
+			}
+			token := &PersonalAccessToken{
+				TokenableType: tokenableType(user),
+				Name:          "acting-as",
+				Abilities:     abilities,
+				CreatedAt:     clock.Now(),
+			}
+			if id, err := identifierAsInt64(user.GetAuthIdentifier()); err == nil {
+				token.TokenableID = id
+			}
+			ctx.Set(contextTokenKey, token)
+		}
+		return user
+	}
 	if cached, ok := ctx.Get(g.cacheKey()).(Authenticatable); ok {
 		return cached
 	}

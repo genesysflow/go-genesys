@@ -2,6 +2,7 @@ package http
 
 import (
 	"encoding/json"
+	"reflect"
 
 	"github.com/genesysflow/go-genesys/container"
 	"github.com/genesysflow/go-genesys/errors"
@@ -90,6 +91,11 @@ type ValidatesAfter interface {
 // AuthorizesRequest, ProvidesRules or ProvidesTypedRules, ProvidesMessages,
 // ProvidesAttributes, and ValidatesAfter to take part in the lifecycle.
 //
+// A JSON value of the wrong kind for its field - a string for an int,
+// "garbage" for a time - is a validation failure on that field, once
+// Authorize (if T has it) allows the request; a body that is not a JSON
+// object is a 400.
+//
 // Validation failures return an *errors.ValidationError, which the
 // framework renders as a 422 with per-field messages for API clients and
 // as a redirect back to the form (errors and old input flashed) for
@@ -98,7 +104,20 @@ func ValidateRequest[T any](ctx *Context) (*T, error) {
 	req := new(T)
 
 	if err := bindRequest(ctx, req); err != nil {
-		return nil, errors.BadRequest("The request payload could not be parsed.", err)
+		// A JSON object with a value of the wrong kind in it - "garbage"
+		// for a date, a string for a number - is the client's mistake
+		// in one field, and is answered as validation is, naming it.
+		// Anything else that does not parse stays a 400.
+		failures := jsonFieldFailures(ctx, reflect.TypeFor[T](), err, requestValidator(ctx, req))
+		if failures == nil {
+			return nil, errors.BadRequest("The request payload could not be parsed.", err)
+		}
+		// Only to a caller who may make the request at all: the failures
+		// name its fields.
+		if authorizer, ok := any(req).(AuthorizesRequest); ok && !authorizer.Authorize(ctx) {
+			return nil, errors.Forbidden("This action is unauthorized.")
+		}
+		return nil, errors.NewValidationError(failures)
 	}
 
 	if preparer, ok := any(req).(PreparesForValidation); ok {

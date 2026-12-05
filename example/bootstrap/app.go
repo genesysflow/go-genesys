@@ -12,6 +12,7 @@ import (
 	"github.com/genesysflow/go-genesys/example/app/jobs"
 	"github.com/genesysflow/go-genesys/example/app/listeners"
 	"github.com/genesysflow/go-genesys/example/app/models"
+	"github.com/genesysflow/go-genesys/example/app/policies"
 	"github.com/genesysflow/go-genesys/example/app/providers"
 	"github.com/genesysflow/go-genesys/example/app/settings"
 	"github.com/genesysflow/go-genesys/example/app/tasks"
@@ -35,11 +36,14 @@ func App(basePath ...string) *foundation.Application {
 			"A demonstration application showcasing the Go-Genesys framework features.").
 		WithProviders(
 			&providers.AppServiceProvider{},
-			// The blog's own wiring: policies, the polymorphic registry,
-			// queued jobs and event listeners.
+			// The blog's own wiring: the editors' override and the
+			// polymorphic registry.
 			&providers.BlogServiceProvider{},
 		).
 		WithAuth(auth.NewORMUserProvider[models.User]()).
+		// Who may do what to a post, bound to the model by its type. A
+		// policy whose abilities do not fit the model stops the boot.
+		WithPolicies(auth.PolicyFor[models.Post](&policies.PostPolicy{})).
 		// config/app.yaml, read into a struct at boot: a missing APP_URL
 		// stops the application rather than mailing links to "/reset".
 		WithConfig(config.Bind[settings.App]("app")).
@@ -117,6 +121,7 @@ func App(basePath ...string) *foundation.Application {
 			&m.CreateUsersTable{},
 			&m.CreateBlogTables{},
 			&m.AddRoleToUsers{},
+			&m.AddRememberTokenToUsers{},
 			// DO NOT DELETE: Add new migrations here
 		).
 		// Queued work, so a worker can turn a payload back into its job.

@@ -1,6 +1,7 @@
 package database
 
 import (
+	"database/sql/driver"
 	"fmt"
 	"reflect"
 	"sort"
@@ -507,6 +508,7 @@ func loadBelongsTo(driver string, executor query.Executor, models reflect.Value,
 
 	keys := collectKeys(models, fkField.index)
 	if len(keys) == 0 {
+		clearRelationField(models, rel)
 		return nil
 	}
 
@@ -535,9 +537,13 @@ func loadBelongsTo(driver string, executor query.Executor, models reflect.Value,
 	for i := 0; i < models.Len(); i++ {
 		parent := models.Index(i)
 		key := keyString(parent.FieldByIndex(fkField.index).Interface())
-		if idx, ok := byKey[key]; ok {
-			assignRelated(parent.FieldByIndex(rel.fieldIndex), relatedSlice, []int{idx}, true)
+		var indices []int
+		if idx, ok := byKey[key]; ok && key != "" {
+			indices = []int{idx}
 		}
+		// No match - a NULL key, a dangling one - zeroes the field, so
+		// a reload never keeps a stale value.
+		assignRelated(parent.FieldByIndex(rel.fieldIndex), relatedSlice, indices, true)
 	}
 	return nil
 }
@@ -646,12 +652,14 @@ func clearRelationField(models reflect.Value, rel *relation) {
 }
 
 // collectKeys gathers the distinct, non-zero key values of a struct field
-// across the models slice, preserving order.
+// across the models slice, preserving order. A nullable key - a *int64,
+// a sql.NullInt64 - contributes its value when set and nothing when
+// NULL.
 func collectKeys(models reflect.Value, fieldIndex []int) []any {
 	seen := make(map[string]bool)
 	var keys []any
 	for i := 0; i < models.Len(); i++ {
-		value := models.Index(i).FieldByIndex(fieldIndex).Interface()
+		value := keyValue(models.Index(i).FieldByIndex(fieldIndex).Interface())
 		key := keyString(value)
 		if key == "" || key == "0" || seen[key] {
 			continue
@@ -662,8 +670,43 @@ func collectKeys(models reflect.Value, fieldIndex []int) []any {
 	return keys
 }
 
+// keyValue unwraps a nullable key to the value it holds: a pointer to
+// what it points at, a driver.Valuer (sql.NullInt64, sql.NullString, a
+// UUID type) to its driver value. NULL - a nil pointer, an invalid
+// sql.Null* - is nil.
+func keyValue(v any) any {
+	// A few steps cover any real nesting (*sql.NullInt64 is two); the
+	// bound only stops a Valuer that returns itself from spinning.
+	for range 8 {
+		switch k := v.(type) {
+		case nil, int64, int, string:
+			return v
+		case driver.Valuer:
+			if rv := reflect.ValueOf(k); rv.Kind() == reflect.Pointer && rv.IsNil() {
+				return nil
+			}
+			value, err := k.Value()
+			if err != nil {
+				return v
+			}
+			v = value
+			continue
+		}
+		rv := reflect.ValueOf(v)
+		if rv.Kind() != reflect.Pointer {
+			return v
+		}
+		if rv.IsNil() {
+			return nil
+		}
+		v = rv.Elem().Interface()
+	}
+	return v
+}
+
 // keyString normalizes a key value for map lookups, so an int64 scanned
-// from the database matches an int struct field, etc.
+// from the database matches an int struct field, a *int64 or a
+// sql.NullInt64 matches the int64 it holds, etc. NULL is "".
 func keyString(v any) string {
 	// Keys are nearly always integers or strings; these give what
 	// fmt.Sprint would, without its formatting machinery.
@@ -672,6 +715,19 @@ func keyString(v any) string {
 		return strconv.FormatInt(k, 10)
 	case int:
 		return strconv.Itoa(k)
+	case string:
+		return k
+	case []byte:
+		return string(k)
+	case nil:
+		return ""
+	}
+	v = keyValue(v)
+	switch k := v.(type) {
+	case nil:
+		return ""
+	case int64:
+		return strconv.FormatInt(k, 10)
 	case string:
 		return k
 	case []byte:

@@ -110,7 +110,14 @@ func (c *Command) Cobra(app contracts.Application) *cobra.Command {
 			required++
 		}
 	}
-	cmd.Args = cobra.RangeArgs(required, len(c.Arguments))
+	accepts := cobra.RangeArgs(required, len(c.Arguments))
+	cmd.Args = func(cmd *cobra.Command, args []string) error {
+		if err := accepts(cmd, args); err != nil {
+			// The kernel shows no usage on error; say where it is.
+			return fmt.Errorf("%w\nUsage: %s (see %s --help)", err, cmd.UseLine(), cmd.CommandPath())
+		}
+		return nil
+	}
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if c.Handle == nil {
@@ -164,6 +171,10 @@ func (c *Context) Cobra() *cobra.Command { return c.cobra }
 
 // Argument returns a positional argument by name, falling back to its
 // declared default.
+//
+// Reading an argument the command does not declare panics, naming it:
+// it is a typo in the command, which would otherwise read "" and carry
+// on as though the user had left the argument out.
 func (c *Context) Argument(name string) string {
 	for i, argument := range c.command.Arguments {
 		if argument.Name != name {
@@ -174,7 +185,34 @@ func (c *Context) Argument(name string) string {
 		}
 		return argument.Default
 	}
-	return ""
+	declared := make([]string, 0, len(c.command.Arguments))
+	for _, argument := range c.command.Arguments {
+		declared = append(declared, argument.Name)
+	}
+	panic(fmt.Sprintf("console: command %q reads argument %q, which it does not declare (arguments: %s)",
+		c.command.Name, name, orNone(declared)))
+}
+
+// flag panics - naming the option - when the command declares no flag
+// by that name: reading an undeclared option is a typo in the command,
+// which would otherwise read the zero value and carry on.
+func (c *Context) flag(name, kind string) {
+	if c.cobra.Flags().Lookup(name) != nil {
+		return
+	}
+	declared := make([]string, 0, len(c.command.Options))
+	for _, option := range c.command.Options {
+		declared = append(declared, option.Name)
+	}
+	panic(fmt.Sprintf("console: command %q reads %s %q, which it does not declare (options: %s)",
+		c.command.Name, kind, name, orNone(declared)))
+}
+
+func orNone(names []string) string {
+	if len(names) == 0 {
+		return "none"
+	}
+	return strings.Join(names, ", ")
 }
 
 // Arguments returns every positional argument by name.
@@ -186,25 +224,34 @@ func (c *Context) Arguments() map[string]string {
 	return values
 }
 
-// Option returns a string flag's value.
+// Option returns a value option's value - a flag the command declares
+// with a Default or TakesValue. Reading one it does not declare panics,
+// naming it; so does reading a boolean option, which BoolOption reads.
 func (c *Context) Option(name string) string {
+	c.flag(name, "option")
 	value, err := c.cobra.Flags().GetString(name)
 	if err != nil {
-		return ""
+		panic(fmt.Sprintf("console: command %q reads option %q with Option, but it is a %s flag (a boolean option is read with BoolOption)",
+			c.command.Name, name, c.cobra.Flags().Lookup(name).Value.Type()))
 	}
 	return value
 }
 
-// BoolOption returns a boolean flag's value.
+// BoolOption returns a boolean option's value - a flag the command
+// declares with no Default. Reading one it does not declare panics,
+// naming it; so does reading a value option, which Option reads.
 func (c *Context) BoolOption(name string) bool {
+	c.flag(name, "option")
 	value, err := c.cobra.Flags().GetBool(name)
 	if err != nil {
-		return false
+		panic(fmt.Sprintf("console: command %q reads option %q with BoolOption, but it takes a value (read it with Option or IntOption)",
+			c.command.Name, name))
 	}
 	return value
 }
 
-// IntOption returns a flag's value parsed as an integer, or 0.
+// IntOption returns a flag's value parsed as an integer, or 0 when the
+// value is not a number. An undeclared option panics, as with Option.
 func (c *Context) IntOption(name string) int {
 	value, err := strconv.Atoi(c.Option(name))
 	if err != nil {

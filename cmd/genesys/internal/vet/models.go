@@ -17,6 +17,7 @@ type model struct {
 	name      string
 	columns   map[string]bool
 	relations map[string]types.Type // nil for morphTo, whose type varies by row
+	relTags   map[string]string
 	fields    map[string]bool
 }
 
@@ -42,6 +43,7 @@ func (v *vetter) modelOf(t types.Type) *model {
 		name:      types.TypeString(t, func(p *types.Package) string { return p.Name() }),
 		columns:   map[string]bool{},
 		relations: map[string]types.Type{},
+		relTags:   map[string]string{},
 		fields:    map[string]bool{},
 	}
 	v.models[t] = m
@@ -51,7 +53,7 @@ func (v *vetter) modelOf(t types.Type) *model {
 
 func collectModel(st *types.Struct, m *model, seen map[*types.Struct]bool) {
 	collectColumns(st, m.columns, map[*types.Struct]bool{})
-	collectRelations(st, m.relations, map[*types.Struct]bool{})
+	collectRelations(st, m.relations, m.relTags, map[*types.Struct]bool{})
 	collectFields(st, m.fields, seen)
 }
 
@@ -93,7 +95,7 @@ func collectColumns(st *types.Struct, out map[string]bool, seen map[*types.Struc
 }
 
 // collectRelations mirrors the database package's collectRelations.
-func collectRelations(st *types.Struct, out map[string]types.Type, seen map[*types.Struct]bool) {
+func collectRelations(st *types.Struct, out map[string]types.Type, tags map[string]string, seen map[*types.Struct]bool) {
 	if seen[st] {
 		return
 	}
@@ -105,11 +107,12 @@ func collectRelations(st *types.Struct, out map[string]types.Type, seen map[*typ
 		}
 		tag := reflect.StructTag(st.Tag(i))
 		if embedded, ok := embeddedStruct(field); ok && tag.Get("rel") == "" {
-			collectRelations(embedded, out, seen)
+			collectRelations(embedded, out, tags, seen)
 			continue
 		}
 		if tag.Get("rel") != "" {
 			out[field.Name()] = relatedModel(field.Type())
+			tags[field.Name()] = tag.Get("rel")
 		}
 	}
 }
@@ -224,6 +227,9 @@ func (w *walker) modelCall(call *ast.CallExpr, c callee) {
 			n = 1
 		}
 		w.relationPaths(call, c, call.Args[:min(n, len(call.Args))])
+		if n == 1 {
+			w.whereHasClosure(call, c)
+		}
 
 	case c.is(databasePath, "ModelQuery", "WithCount"):
 		t := w.modelArg(call, c)

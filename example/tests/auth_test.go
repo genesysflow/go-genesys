@@ -130,7 +130,7 @@ func TestFormsWithoutACSRFTokenAreRefused(t *testing.T) {
 	h := boot(t)
 	h.signIn(t, h.author(t))
 
-	h.tc.PostForm("/posts", map[string]string{
+	h.tc.WithoutCSRF().PostForm("/posts", map[string]string{
 		"title": "No token here",
 		"body":  "A body long enough to pass the rules for sure.",
 	}).AssertForbidden()
@@ -165,4 +165,57 @@ func TestLoginWillNotFollowAnOffsiteDestination(t *testing.T) {
 		"email":    user.Email,
 		"password": factories.Password,
 	}).AssertRedirect("/posts")
+}
+
+// Registration keeps the name the reader typed, not their address.
+func TestRegisterKeepsTheName(t *testing.T) {
+	h := boot(t)
+
+	h.submit(t, "/register", "/register", map[string]string{
+		"name":                  "Ada Lovelace",
+		"email":                 "ada@example.com",
+		"password":              "correct horse battery",
+		"password_confirmation": "correct horse battery",
+	}).AssertRedirect("/posts")
+
+	dbtest.AssertDatabaseHas(t, "users", map[string]any{"email": "ada@example.com", "name": "Ada Lovelace"})
+}
+
+// An address already registered is refused with a message on the form,
+// not by the unique index as a server error.
+func TestRegisterRefusesARegisteredAddress(t *testing.T) {
+	h := boot(t)
+	user := h.author(t)
+
+	h.submit(t, "/register", "/register", map[string]string{
+		"name":                  "Ada Again",
+		"email":                 user.Email,
+		"password":              "correct horse battery",
+		"password_confirmation": "correct horse battery",
+	}).AssertRedirect(testOrigin + "/register")
+
+	assert.Contains(t, h.visit(t, "/register").AssertOK().BodyString(), "That email address is already registered.")
+}
+
+// "Remember me" sets the cookie that signs the reader back in once the
+// session has ended; a plain login does not.
+func TestLoginRemembersTheUserWhenAsked(t *testing.T) {
+	h := boot(t)
+	user := h.author(t)
+
+	plain := h.submit(t, "/login", "/login", map[string]string{
+		"email":    user.Email,
+		"password": factories.Password,
+	}).AssertRedirect("/posts")
+	assert.Nil(t, plain.Cookie("remember_web"))
+
+	h = boot(t)
+	user = h.author(t)
+	remembered := h.submit(t, "/login", "/login", map[string]string{
+		"email":    user.Email,
+		"password": factories.Password,
+		"remember": "1",
+	}).AssertRedirect("/posts")
+	require.NotNil(t, remembered.Cookie("remember_web"), "a remembered login must set the remember-me cookie")
+	assert.True(t, remembered.Cookie("remember_web").HttpOnly)
 }

@@ -4,9 +4,7 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/genesysflow/go-genesys/container"
 	"github.com/genesysflow/go-genesys/contracts"
-	"github.com/genesysflow/go-genesys/http"
 	"github.com/genesysflow/go-genesys/providers"
 	"github.com/spf13/cobra"
 )
@@ -17,25 +15,9 @@ func RouteListCommand(app contracts.Application) *cobra.Command {
 		Use:   "route:list",
 		Short: "List all registered routes",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// Register routes the same way `serve` does.
-			var routesCallback func(*http.Router)
-			if routes, err := container.Resolve[func(*http.Router)](app); err == nil {
-				routesCallback = routes
-			}
-			if routesCallback == nil {
-				fmt.Println("No routes registered (bind a func(*http.Router) in the container).")
-				return nil
-			}
-
-			routeProvider := &providers.RouteServiceProvider{Routes: routesCallback}
-			if err := app.Register(routeProvider); err != nil {
-				return err
-			}
-			if err := app.Boot(); err != nil {
-				return fmt.Errorf("failed to boot application: %w", err)
-			}
-
-			kernel, err := resolveKernel(app, routeProvider)
+			// Built exactly as `serve` builds it, so what is listed is
+			// what is served, and a route file that fails here fails there.
+			kernel, err := providers.HTTPKernel(app)
 			if err != nil {
 				return err
 			}

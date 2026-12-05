@@ -62,9 +62,14 @@ func (g *Grammar) isPostgres() bool {
 	return g.postgres
 }
 
-// quote is the driver's identifier quote character.
+// quote is the driver's identifier quote character. SQLite takes the
+// backtick, as MySQL does, rather than the standard double quote: under
+// SQLite's double-quoted-string fallback a "column" that names no column
+// is read as the string 'column', so a misspelt column silently matched
+// nothing, while an unknown `column` is always an error.
 func (g *Grammar) quote() byte {
-	if g.driver == "mysql" {
+	switch g.driver {
+	case "mysql", "sqlite", "sqlite3":
 		return '`'
 	}
 	return '"'
@@ -246,7 +251,16 @@ func (g *Grammar) CompileSelect(b *Builder) (string, []any) {
 			if i > 0 {
 				sb.WriteString(", ")
 			}
-			g.wrapTo(&sb, c)
+			if c.raw == "" {
+				g.wrapTo(&sb, c.column)
+				continue
+			}
+			if g.postgres {
+				g.renumberTo(&sb, c.raw, len(bindings))
+			} else {
+				sb.WriteString(c.raw)
+			}
+			bindings = append(bindings, c.values...)
 		}
 	}
 

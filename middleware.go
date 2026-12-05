@@ -4,11 +4,13 @@ import (
 	"crypto/sha256"
 	"path/filepath"
 	"slices"
+	"sync"
 
 	"github.com/genesysflow/go-genesys/env"
 	"github.com/genesysflow/go-genesys/foundation"
 	"github.com/genesysflow/go-genesys/http"
 	"github.com/genesysflow/go-genesys/http/middleware"
+	"github.com/genesysflow/go-genesys/internal/registration"
 	"github.com/gofiber/fiber/v3"
 )
 
@@ -31,6 +33,10 @@ type Middleware struct {
 	api        []http.MiddlewareFunc
 	cors       http.MiddlewareFunc // first in the api group; nil when off
 	preRouting []fiber.Handler
+
+	// checks are what the middleware named that the booted application
+	// has to confirm - a guard - run when the routes register.
+	checks []registration.Check
 }
 
 func newMiddleware(app *foundation.Application) *Middleware {
@@ -133,12 +139,21 @@ func (m *Middleware) PreRouting(handlers ...fiber.Handler) *Middleware {
 // prefixes to leave unchecked.
 //
 // Without an APP_KEY there is nothing safe to sign with, so protection
-// stays off and a warning is logged: run `key:generate`.
+// stays off and a warning is logged, once, when the site first serves a
+// request: run `key:generate`. It is not logged when the application is
+// merely created, so a console command - key:generate itself among them -
+// does not print it.
 func (m *Middleware) ValidateCSRFTokens(except ...string) *Middleware {
 	secret := csrfSecret(m.app)
 	if secret == nil {
-		m.app.GetLogger().Warn("CSRF protection is off: set APP_KEY to enable it")
-		return m
+		app := m.app
+		var warned sync.Once
+		return m.Web(func(ctx *http.Context, next func() error) error {
+			warned.Do(func() {
+				app.GetLogger().Warn("CSRF protection is off: set APP_KEY to enable it")
+			})
+			return next()
+		})
 	}
 
 	return m.Web(middleware.CSRF(middleware.CSRFConfig{

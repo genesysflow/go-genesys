@@ -32,6 +32,9 @@ func (p *FilesystemServiceProvider) Register(app contracts.Application) error {
 }
 
 // Boot bootstraps the filesystem services.
+//
+// A disk with no driver or an unknown one, and a default disk that is not
+// configured, stop the boot; no config/filesystem.yaml has nothing to check.
 func (p *FilesystemServiceProvider) Boot(app contracts.Application) error {
 	service := app.MustMake("filesystem")
 	manager, ok := service.(contracts.FilesystemFactory)
@@ -39,6 +42,13 @@ func (p *FilesystemServiceProvider) Boot(app contracts.Application) error {
 		return fmt.Errorf("filesystem service is not of type contracts.FilesystemFactory")
 	}
 	storage.SetInstance(manager)
+
+	// A disk with an unknown driver, or a default naming no disk, would
+	// otherwise panic on first use. Checked once every provider has
+	// booted, so a driver an application provider adds with Extend counts.
+	if checker, ok := manager.(interface{ CheckConfig() error }); ok {
+		return afterBoot(app, func(contracts.Application) error { return checker.CheckConfig() })
+	}
 	return nil
 }
 

@@ -149,7 +149,8 @@ func CSRF(config ...CSRFConfig) http.MiddlewareFunc {
 	if cfg.ErrorHandler == nil {
 		cfg.ErrorHandler = func(ctx *http.Context) error {
 			return ctx.Status(fiber.StatusForbidden).JSONResponse(fiber.Map{
-				"error": "CSRF token mismatch",
+				"error":   "CSRF token mismatch",
+				"message": "CSRF token mismatch",
 			})
 		}
 	}

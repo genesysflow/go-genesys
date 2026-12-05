@@ -2,6 +2,7 @@ package database_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/genesysflow/go-genesys/database"
 	"github.com/genesysflow/go-genesys/query"
@@ -153,6 +154,45 @@ func TestPostgresORMIntegration(t *testing.T) {
 		assert.Nil(t, restored.DeletedAt)
 	})
 
+	t.Run("CursorPaginationByATimeColumn", func(t *testing.T) {
+		var want []int64
+		for i, at := range sameDayUsers {
+			tag := &Tag{Name: "time-tag"}
+			require.NoError(t, database.Create(tag))
+			_, err := manager.Table("tags").Where("id", tag.ID).Update(map[string]any{"created_at": at.Add(time.Duration(i) * time.Microsecond)})
+			require.NoError(t, err)
+			want = append(want, tag.ID)
+		}
+
+		var seen []int64
+		cursor := ""
+		for range len(want) + 1 {
+			page, err := database.Query[Tag]().Where("name", "time-tag").CursorPaginate(2, cursor, "created_at")
+			require.NoError(t, err)
+			for _, tag := range page.Data {
+				seen = append(seen, tag.ID)
+			}
+			if cursor = page.NextCursor; cursor == "" {
+				break
+			}
+		}
+		assert.Equal(t, want, seen)
+
+		seen = nil
+		cursor = ""
+		for range len(want) + 1 {
+			page, err := manager.Table("tags").Where("name", "time-tag").CursorPaginate(2, cursor, "created_at")
+			require.NoError(t, err)
+			for _, row := range page.Data {
+				seen = append(seen, toInt64(row["id"]))
+			}
+			if cursor = page.NextCursor; cursor == "" {
+				break
+			}
+		}
+		assert.Equal(t, want, seen)
+	})
+
 	t.Run("CursorPaginationAndChunk", func(t *testing.T) {
 		for i := 0; i < 5; i++ {
 			require.NoError(t, database.Create(&Tag{Name: "page-tag"}))
@@ -178,4 +218,17 @@ func TestPostgresORMIntegration(t *testing.T) {
 		}))
 		assert.Equal(t, 5, chunked)
 	})
+}
+
+// toInt64 reads an id column the driver handed back.
+func toInt64(v any) int64 {
+	switch n := v.(type) {
+	case int64:
+		return n
+	case int32:
+		return int64(n)
+	case int:
+		return int64(n)
+	}
+	return -1
 }

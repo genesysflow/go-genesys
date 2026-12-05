@@ -5,14 +5,20 @@ import (
 	"time"
 
 	"github.com/genesysflow/go-genesys/cache"
+	"github.com/genesysflow/go-genesys/container"
+	"github.com/genesysflow/go-genesys/contracts"
 	"github.com/genesysflow/go-genesys/http"
+	"github.com/genesysflow/go-genesys/internal/registration"
 )
 
 // ThrottleConfig configures a named, cache-backed rate limiter -
 // Laravel's throttle:60,1 with a shared store, so limits hold across
 // restarts and across instances when the store is Redis.
 type ThrottleConfig struct {
-	// Store persists the counters. Required.
+	// Store persists the counters. Left nil, it is the application's
+	// default cache store (cache.default), resolved from the application
+	// serving the request - and checked when the route files register,
+	// so a misconfigured default stops the boot.
 	Store cache.Store
 
 	// Name namespaces the limiter ("api", "login", ...). Default "global".
@@ -27,11 +33,24 @@ type ThrottleConfig struct {
 	// KeyFor derives the per-client key. Defaults to the client IP, so
 	// each IP gets its own allowance.
 	KeyFor func(ctx *http.Context) string
+
+	// FailClosed answers a request with the store's error (a 500) when
+	// the store cannot count it. By default the limiter fails open: the
+	// request goes through unlimited, and the error is logged, so a
+	// cache outage does not take the site down with it. Fail closed
+	// where an unlimited request costs more than a refused one - a login
+	// or a password reset, say.
+	FailClosed bool
 }
 
 // Throttle rate-limits requests using a cache store. Responses carry
 // X-RateLimit-Limit / X-RateLimit-Remaining, and rejected requests get
-// a 429 with a Retry-After header.
+// a 429 with a Retry-After header:
+//
+//	r.Post("/links", links.Store, middleware.Throttle(middleware.ThrottleConfig{Name: "links", MaxRequests: 30}))
+//
+// With no Store it counts in the application's default cache store. A
+// store that fails lets the request through (see FailClosed).
 func Throttle(config ThrottleConfig) http.MiddlewareFunc {
 	if config.Name == "" {
 		config.Name = "global"
@@ -46,12 +65,38 @@ func Throttle(config ThrottleConfig) http.MiddlewareFunc {
 		config.KeyFor = func(ctx *http.Context) string { return ctx.IP() }
 	}
 
+	stores := &resolved[cache.Store]{}
+	if config.Store == nil {
+		registration.Defer(func(app contracts.Application) error {
+			if _, err := defaultStore(app); err != nil {
+				return fmt.Errorf("middleware.Throttle(%q): %w", config.Name, err)
+			}
+			return nil
+		})
+	}
+
 	return func(ctx *http.Context, next func() error) error {
 		key := fmt.Sprintf("throttle:%s:%s", config.Name, config.KeyFor(ctx))
 
-		hits, err := hit(config.Store, key, config.Window)
+		store := config.Store
+		if store == nil {
+			var err error
+			if store, err = stores.get(ctx.App(), defaultStore); err != nil {
+				return err
+			}
+		}
+
+		hits, err := hit(store, key, config.Window)
 		if err != nil {
-			return next() // a broken store should not take the site down
+			if config.FailClosed {
+				return fmt.Errorf("throttle %q: the store could not count the request: %w", config.Name, err)
+			}
+			// A broken store should not take the site down: the request
+			// goes through unlimited, and the log says so.
+			if app := ctx.App(); app != nil && app.GetLogger() != nil {
+				app.GetLogger().Error("Throttle let a request through unlimited: its store failed", "limiter", config.Name, "error", err.Error())
+			}
+			return next()
 		}
 
 		remaining := int64(config.MaxRequests) - hits
@@ -70,6 +115,18 @@ func Throttle(config ThrottleConfig) http.MiddlewareFunc {
 		}
 		return next()
 	}
+}
+
+// defaultStore is the application's default cache store.
+func defaultStore(app contracts.Application) (cache.Store, error) {
+	if app == nil {
+		return nil, fmt.Errorf("no application to resolve the default cache store from - give ThrottleConfig a Store")
+	}
+	manager, err := container.Resolve[*cache.Manager](app)
+	if err != nil || manager == nil {
+		return nil, fmt.Errorf("no cache manager for the default store - register the CacheServiceProvider, or give ThrottleConfig a Store")
+	}
+	return manager.Store()
 }
 
 // hit counts this request in its window. A store that does so in one step

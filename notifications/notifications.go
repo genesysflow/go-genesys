@@ -24,9 +24,11 @@ import (
 	"net/http"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/genesysflow/go-genesys/clock"
+	"github.com/genesysflow/go-genesys/database"
 	"github.com/genesysflow/go-genesys/mail"
 	"github.com/genesysflow/go-genesys/query"
 	"github.com/genesysflow/go-genesys/support"
@@ -61,6 +63,40 @@ type DatabaseNotification interface {
 // snake_cased type name).
 type Nameable interface {
 	NotificationName() string
+}
+
+// TypedNotifiable overrides what the database channel stores in the
+// notifiable_type column. By default a model stores its table name -
+// what a polymorphic (morph) column stores - so a user and a team with
+// the same id keep separate feeds.
+type TypedNotifiable interface {
+	NotifiableType() string
+}
+
+// Sender sends a notification: a *Manager delivers it, a *Fake records
+// it. Code that only sends can take a Sender, and a test hand it a Fake.
+type Sender interface {
+	Send(notifiable Notifiable, notification Notification) error
+}
+
+var (
+	_ Sender = (*Manager)(nil)
+	_ Sender = (*Fake)(nil)
+)
+
+// notifiableType is the notifiable_type a notifiable's rows are stored
+// under, or "" for one that has none - an on-demand Route.
+func notifiableType(notifiable Notifiable) string {
+	if typed, ok := notifiable.(TypedNotifiable); ok {
+		return typed.NotifiableType()
+	}
+	if _, ok := notifiable.(*route); ok {
+		return ""
+	}
+	if table, err := database.TableNameOf(notifiable); err == nil {
+		return table
+	}
+	return ""
 }
 
 // route is an on-demand notifiable for one-off addresses.
@@ -99,6 +135,13 @@ type Manager struct {
 	// channels registered with Extend
 	custom map[string]ChannelFunc
 	mu     sync.RWMutex
+
+	// fake records what would have been sent, while set (see Fake).
+	fake *Fake
+
+	// typeColumn records that the table has a notifiable_type column.
+	// Only a yes is remembered: a migration may add it later.
+	typeColumn atomic.Bool
 }
 
 // Option configures a Manager.
@@ -110,7 +153,9 @@ func WithMailer(mailer mail.Mailer) Option {
 }
 
 // WithDatabase enables the database channel. The table needs columns
-// id, notifiable_id, name, data, read_at, created_at.
+// id, notifiable_id, name, data, read_at, created_at, and should have
+// notifiable_type - CreateNotificationsTable makes it so. A table without
+// notifiable_type still works, keyed on the id alone as before.
 func WithDatabase(driver string, executor query.Executor, table string) Option {
 	return func(m *Manager) {
 		m.driver = driver
@@ -131,8 +176,38 @@ func New(options ...Option) *Manager {
 	return m
 }
 
+// Fake makes the manager record notifications instead of delivering
+// them - Send, SendQueued, and queued notifications a worker hands it -
+// and returns the Fake to assert against, Laravel's Notification::fake().
+// Every holder of the manager sees it: the notify facade, the container,
+// workers. Unfake ends it; notify.Fake(t) does both for a test.
+func (m *Manager) Fake() *Fake {
+	fake := NewFake()
+	m.mu.Lock()
+	m.fake = fake
+	m.mu.Unlock()
+	return fake
+}
+
+// Unfake returns the manager to delivering notifications.
+func (m *Manager) Unfake() {
+	m.mu.Lock()
+	m.fake = nil
+	m.mu.Unlock()
+}
+
+// faked returns the Fake recording in place of delivery, or nil.
+func (m *Manager) faked() *Fake {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.fake
+}
+
 // Send delivers the notification on every channel it declares.
 func (m *Manager) Send(notifiable Notifiable, notification Notification) error {
+	if fake := m.faked(); fake != nil {
+		return fake.Send(notifiable, notification)
+	}
 	for _, channel := range notification.Via(notifiable) {
 		if err := m.sendOn(channel, notifiable, notification); err != nil {
 			return fmt.Errorf("notifications: channel %s: %w", channel, err)
@@ -228,13 +303,85 @@ func (m *Manager) sendDatabase(notifiable Notifiable, notification Notification)
 	if err != nil {
 		return err
 	}
-	return query.New(m.driver, m.executor).Table(m.table).Insert(map[string]any{
+	row := map[string]any{
 		"notifiable_id": fmt.Sprint(id),
 		"name":          nameFor(notification),
 		"data":          string(data),
 		"read_at":       nil,
 		"created_at":    clock.Now().UTC(),
-	})
+	}
+	if typ := notifiableType(notifiable); typ != "" {
+		hasType, err := m.hasTypeColumn()
+		if err != nil {
+			return err
+		}
+		if hasType {
+			row["notifiable_type"] = typ
+		}
+	}
+	return query.New(m.driver, m.executor).Table(m.table).Insert(row)
+}
+
+// hasTypeColumn reports whether the table has a notifiable_type column;
+// one made before the column was introduced does not, and is written and
+// read by id alone, as it always was. A probe that fails is an error,
+// never taken for a missing column: that would drop the type from what
+// is written and read, mixing up two models' notifications.
+func (m *Manager) hasTypeColumn() (bool, error) {
+	if m.typeColumn.Load() {
+		return true, nil
+	}
+	sql, bindings := query.New(m.driver, m.executor).Table(m.table).WhereRaw("1 = 0").ToSQL()
+	rows, err := m.executor.Query(sql, bindings...)
+	if err != nil {
+		return false, fmt.Errorf("notifications: reading the columns of %s: %w", m.table, err)
+	}
+	defer rows.Close()
+	columns, err := rows.Columns()
+	if err != nil {
+		return false, fmt.Errorf("notifications: reading the columns of %s: %w", m.table, err)
+	}
+	for _, column := range columns {
+		if column == "notifiable_type" {
+			m.typeColumn.Store(true)
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// owner resolves what the reading methods were given: a Notifiable - a
+// model - names its id and its type; anything else is an id.
+func owner(notifiable any) (id string, typ string) {
+	if n, ok := notifiable.(Notifiable); ok {
+		if routed := n.RouteNotificationFor("database"); routed != nil {
+			return fmt.Sprint(routed), notifiableType(n)
+		}
+	}
+	return fmt.Sprint(notifiable), ""
+}
+
+// whereOwner narrows a query to a notifiable's rows: by id, and by type
+// when the type is known and the table records it. Rows stored before
+// the table had the column (a NULL type) still belong to the id.
+func (m *Manager) whereOwner(builder *query.Builder, notifiable any) (*query.Builder, error) {
+	id, typ := owner(notifiable)
+	builder.Where("notifiable_id", id)
+	if typ == "" {
+		return builder, nil
+	}
+	hasType, err := m.hasTypeColumn()
+	if err != nil {
+		return nil, err
+	}
+	if hasType {
+		builder.WhereGroup(func(q *query.Builder) {
+			q.Where("notifiable_type", typ).OrWhereGroup(func(q *query.Builder) {
+				q.WhereNull("notifiable_type")
+			})
+		})
+	}
+	return builder, nil
 }
 
 // nameFor resolves the stored notification name.
@@ -251,20 +398,28 @@ func nameFor(notification Notification) string {
 
 // Stored is a database notification row.
 type Stored struct {
-	ID           int64          `json:"id"`
-	NotifiableID string         `json:"notifiable_id"`
-	Name         string         `json:"name"`
-	Data         map[string]any `json:"data"`
-	ReadAt       *time.Time     `json:"read_at"`
-	CreatedAt    time.Time      `json:"created_at"`
+	ID           int64  `json:"id"`
+	NotifiableID string `json:"notifiable_id"`
+	// NotifiableType is the notifiable's type (see TypedNotifiable); empty
+	// for a table without the column, or a row stored before it.
+	NotifiableType string         `json:"notifiable_type,omitempty"`
+	Name           string         `json:"name"`
+	Data           map[string]any `json:"data"`
+	ReadAt         *time.Time     `json:"read_at"`
+	CreatedAt      time.Time      `json:"created_at"`
 }
 
 // For returns all database notifications for a notifiable, newest first.
+// Pass the notifiable itself - the user model - and the rows are those
+// stored for its id and its type, so a team with the same id as a user
+// does not share the user's feed. Given a bare id, every row with that
+// id is returned, whatever its type.
 func (m *Manager) For(notifiableID any) ([]Stored, error) {
 	return m.list(notifiableID, false)
 }
 
-// UnreadFor returns unread database notifications, newest first.
+// UnreadFor returns unread database notifications, newest first. Like
+// For, it takes the notifiable itself, or a bare id.
 func (m *Manager) UnreadFor(notifiableID any) ([]Stored, error) {
 	return m.list(notifiableID, true)
 }
@@ -273,9 +428,11 @@ func (m *Manager) list(notifiableID any, unreadOnly bool) ([]Stored, error) {
 	if m.executor == nil {
 		return nil, fmt.Errorf("notifications: no database configured")
 	}
-	builder := query.New(m.driver, m.executor).Table(m.table).
-		Where("notifiable_id", fmt.Sprint(notifiableID)).
-		OrderByDesc("created_at").OrderByDesc("id")
+	builder, err := m.whereOwner(query.New(m.driver, m.executor).Table(m.table), notifiableID)
+	if err != nil {
+		return nil, err
+	}
+	builder.OrderByDesc("created_at").OrderByDesc("id")
 	if unreadOnly {
 		builder.WhereNull("read_at")
 	}
@@ -289,6 +446,12 @@ func (m *Manager) list(notifiableID any, unreadOnly bool) ([]Stored, error) {
 		item := Stored{
 			NotifiableID: fmt.Sprint(row["notifiable_id"]),
 			Name:         fmt.Sprint(row["name"]),
+		}
+		switch typ := row["notifiable_type"].(type) {
+		case string:
+			item.NotifiableType = typ
+		case []byte:
+			item.NotifiableType = string(typ)
 		}
 		if id, ok := row["id"].(int64); ok {
 			item.ID = id
@@ -348,14 +511,16 @@ func (m *Manager) MarkAsRead(id int64) error {
 	return err
 }
 
-// MarkAllAsRead stamps all of a notifiable's notifications as read.
+// MarkAllAsRead stamps all of a notifiable's notifications as read. Like
+// For, it takes the notifiable itself, or a bare id.
 func (m *Manager) MarkAllAsRead(notifiableID any) error {
 	if m.executor == nil {
 		return fmt.Errorf("notifications: no database configured")
 	}
-	_, err := query.New(m.driver, m.executor).Table(m.table).
-		Where("notifiable_id", fmt.Sprint(notifiableID)).
-		WhereNull("read_at").
-		Update(map[string]any{"read_at": clock.Now().UTC()})
+	builder, err := m.whereOwner(query.New(m.driver, m.executor).Table(m.table), notifiableID)
+	if err != nil {
+		return err
+	}
+	_, err = builder.WhereNull("read_at").Update(map[string]any{"read_at": clock.Now().UTC()})
 	return err
 }

@@ -217,9 +217,11 @@ func sameHostRedirect(target, host string) bool {
 // route's placeholders.
 //
 // The name is resolved against the router that dispatched the request -
-// the same table ctx.RedirectToRoute(name, params) reads. An unknown name
-// is an error rather than a redirect: sending the browser to a path made
-// out of the name produces a 404 the caller cannot tell from a real one.
+// the same table ctx.RedirectToRoute(name, params) reads. An unknown name,
+// or a parameter the route needs and params lacks, is an error rather
+// than a redirect: sending the browser to a path made out of the name, or
+// to the route's pattern, produces a 404 the caller cannot tell from a
+// real one.
 //
 // Prefer ctx.RedirectToRoute where a Context is at hand: it returns a
 // Redirector, which can also flash input and errors for the next request.
@@ -229,9 +231,11 @@ func (r *Response) RedirectRoute(name string, params ...map[string]any) error {
 		return fmt.Errorf("redirect: no router available to resolve route %q", name)
 	}
 
-	target := router.URL(name, params...)
-	if target == "" {
-		return fmt.Errorf("redirect: route %q is not defined", name)
+	// URLFor, not URL: a parameter left out is an error too, rather than
+	// a redirect to the route's literal pattern - /posts/:post.
+	target, err := router.URLFor(name, params...)
+	if err != nil {
+		return fmt.Errorf("redirect: %w", err)
 	}
 
 	r.sent = true

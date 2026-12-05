@@ -1,12 +1,17 @@
 package commands
 
 import (
+	"bytes"
 	"database/sql"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/genesysflow/go-genesys/clock"
 	"github.com/genesysflow/go-genesys/database/migrations"
 	"github.com/genesysflow/go-genesys/database/schema"
 	"github.com/genesysflow/go-genesys/database/seed"
@@ -64,12 +69,12 @@ func TestMakeGeneratorCommands(t *testing.T) {
 		expected string
 		contains string
 	}{
-		{runGen(MakeJobCommand(app), "SendEmail"), "app/jobs/send_email_job.go", "type SendEmailJob struct"},
+		{runGen(MakeJobCommand(app), "SendEmail"), "app/jobs/send_email.go", "type SendEmail struct"},
 		{runGen(MakeEventCommand(app), "OrderShipped"), "app/events/order_shipped.go", "type OrderShipped struct"},
 		{runGen(MakeListenerCommand(app), "SendReceipt"), "app/listeners/send_receipt.go", "func SendReceipt"},
 		{runGen(MakeSeederCommand(app), "Users"), "database/seeders/users_seeder.go", "func UsersSeeder"},
 		{runGen(MakeRequestCommand(app), "StoreUser"), "app/requests/store_user_request.go", "type StoreUserRequest struct"},
-		{runGen(MakeCommandCommand(app), "SyncOrders"), "app/console/sync_orders.go", "func SyncOrdersCommand"},
+		{runGen(MakeCommandCommand(app), "SyncOrders"), "app/console/sync_orders.go", `Name:        "sync:orders"`},
 	}
 
 	for _, tc := range cases {
@@ -273,4 +278,111 @@ func assertMemorySize(t *testing.T, q *queue.MemoryQueue, name string, expected 
 	size, err := q.Size(name)
 	require.NoError(t, err)
 	assert.Equal(t, expected, size)
+}
+
+// schedule:run evaluates the application's clock, so a test that freezes
+// it at 03:00 sees the 03:00 task run.
+func TestScheduleRunUsesTheApplicationClock(t *testing.T) {
+	clock.Freeze(t, time.Date(2026, 8, 17, 3, 0, 0, 0, time.UTC))
+
+	ran := false
+	scheduler := schedule.New()
+	scheduler.Call(func() error { ran = true; return nil }).DailyAt("03:00").Description("nightly")
+
+	app := testutil.NewMockApplication()
+	require.NoError(t, app.InstanceType(scheduler))
+
+	cmd := ScheduleRunCommand(app)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	require.NoError(t, cmd.Execute())
+	assert.True(t, ran, "the 03:00 task is due at a clock frozen at 03:00")
+	assert.Contains(t, out.String(), "OK   nightly")
+}
+
+// An invalid task is listed as invalid, with the reason - not under the
+// expression it happened to have before - and schedule:run reports it
+// rather than "No scheduled tasks are due."
+func TestScheduleCommandsReportInvalidTasks(t *testing.T) {
+	scheduler := schedule.New()
+	scheduler.Call(func() error { return nil }).Cron("* * * *").Description("four fields")
+	scheduler.Call(func() error { return nil }).Daily().Timezone("Europe/Berln").Description("bad zone")
+
+	app := testutil.NewMockApplication()
+	require.NoError(t, app.InstanceType(scheduler))
+
+	list := ScheduleListCommand(app)
+	var out bytes.Buffer
+	list.SetOut(&out)
+	require.NoError(t, list.Execute())
+	assert.NotContains(t, out.String(), "* * * * *")
+	assert.Contains(t, out.String(), "INVALID: schedule: cron expression must have 5 fields")
+	assert.Contains(t, out.String(), `INVALID: schedule: unknown timezone "Europe/Berln"`)
+
+	run := ScheduleRunCommand(app)
+	run.SetOut(io.Discard)
+	err := run.Execute()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `"four fields"`)
+	assert.Contains(t, err.Error(), `"bad zone"`)
+}
+
+type flakyJob struct{}
+
+func (j *flakyJob) Handle() error { return errors.New("smtp timeout") }
+
+type doomedJob struct{}
+
+func (j *doomedJob) Handle() error { return errors.New("no such user") }
+func (j *doomedJob) Tries() int    { return 1 }
+
+// queue:work prints a line per job - done, retried, failed - as
+// Laravel's does, on --once and --stop-when-empty too; --quiet prints
+// none, but still reports a failure.
+func TestQueueWorkPrintsALinePerJob(t *testing.T) {
+	queue.Register[noopJob]()
+	queue.Register[flakyJob]()
+	queue.Register[doomedJob]()
+
+	work := func(t *testing.T, push []queue.Job, args ...string) (string, string) {
+		t.Helper()
+		manager := queue.NewManager()
+		memory := queue.NewMemoryQueue()
+		manager.Register("memory", memory)
+		manager.SetDefaultConnection("memory")
+		app := testutil.NewMockApplication()
+		require.NoError(t, app.InstanceType(manager))
+		for _, job := range push {
+			require.NoError(t, memory.Push(job))
+		}
+
+		cmd := QueueWorkCommand(app)
+		var out, errOut bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&errOut)
+		cmd.SetArgs(args)
+		require.NoError(t, cmd.Execute())
+		return out.String(), errOut.String()
+	}
+
+	t.Run("stop-when-empty", func(t *testing.T) {
+		out, errOut := work(t, []queue.Job{&noopJob{}, &flakyJob{}, &doomedJob{}}, "--stop-when-empty")
+		lines := strings.Split(strings.TrimSpace(out), "\n")
+		require.Len(t, lines, 3, out)
+		assert.Regexp(t, `^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \S+noopJob DONE \S+$`, lines[0])
+		assert.Regexp(t, `flakyJob RETRY attempt 1 of 3, again in 5s: smtp timeout$`, lines[1])
+		assert.Regexp(t, `doomedJob FAIL attempt 1 of 1: no such user$`, lines[2])
+		assert.Empty(t, errOut, "a job's failure is on its line, not repeated")
+	})
+
+	t.Run("once", func(t *testing.T) {
+		out, _ := work(t, []queue.Job{&noopJob{}, &noopJob{}}, "--once")
+		assert.Equal(t, 1, strings.Count(out, " DONE "), out)
+	})
+
+	t.Run("quiet", func(t *testing.T) {
+		out, errOut := work(t, []queue.Job{&noopJob{}, &doomedJob{}}, "--stop-when-empty", "--quiet")
+		assert.Empty(t, out)
+		assert.Contains(t, errOut, "no such user")
+	})
 }

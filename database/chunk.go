@@ -3,6 +3,7 @@ package database
 import (
 	"fmt"
 	"reflect"
+	"time"
 
 	"github.com/genesysflow/go-genesys/query"
 )
@@ -46,7 +47,7 @@ func (q *ModelQuery[T]) CursorPaginate(perPage int, cursor string, column ...str
 		if err != nil {
 			return nil, err
 		}
-		builder.Where(col, ">", after)
+		builder.Where(col, ">", timeCursorFor(reflect.TypeFor[T]().FieldByIndex(colField.index).Type, after))
 	}
 
 	rows, err := builder.Rows()
@@ -134,4 +135,26 @@ func (q *ModelQuery[T]) Each(fn func(item *T) error) error {
 		}
 		return nil
 	})
+}
+
+// timeCursorFor binds a cursor on a time column as a time.Time, so the
+// driver formats it the way it stores the column. A cursor issued before
+// EncodeCursor marked times holds one as RFC 3339 text, which SQLite
+// would compare, as text, with the stored "2026-12-03 23:30:00+00:00".
+// Text that is not a time is bound as it is, as it always was.
+func timeCursorFor(field reflect.Type, after any) any {
+	text, ok := after.(string)
+	if !ok {
+		return after
+	}
+	if field.Kind() == reflect.Pointer {
+		field = field.Elem()
+	}
+	if field != reflect.TypeFor[time.Time]() {
+		return after
+	}
+	if at, err := time.Parse(time.RFC3339Nano, text); err == nil {
+		return at
+	}
+	return after
 }

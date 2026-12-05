@@ -2,7 +2,9 @@ package console
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/genesysflow/go-genesys/container"
@@ -17,6 +19,10 @@ import (
 type Kernel struct {
 	app     contracts.Application
 	rootCmd *cobra.Command
+
+	// hinted records the commands whose argument check points at the
+	// usage (see hintArguments).
+	hinted map[*cobra.Command]bool
 }
 
 // KernelConfig defines configuration for the console kernel.
@@ -51,7 +57,17 @@ func NewKernel(app contracts.Application, config ...KernelConfig) *Kernel {
 		Use:   cfg.Name,
 		Short: cfg.Short,
 		Long:  cfg.Long,
+		// The kernel prints a failed command's error itself, once: cobra
+		// would print it too ("Error: ..."), and dump the usage after an
+		// error that has nothing to do with how the command was called.
+		// Silenced at the root, every command is.
+		SilenceErrors: true,
+		SilenceUsage:  true,
 	}
+	// A mistyped flag is a usage error: say where the usage is.
+	rootCmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		return fmt.Errorf("%w\nUsage: %s (see %s --help)", err, cmd.UseLine(), cmd.CommandPath())
+	})
 
 	return &Kernel{
 		app:     app,
@@ -59,21 +75,65 @@ func NewKernel(app contracts.Application, config ...KernelConfig) *Kernel {
 	}
 }
 
-// Run executes the console application with os.Args.
+// Run executes the console application with os.Args. A command's error
+// is printed to stderr, once, and returned.
 func (k *Kernel) Run() error {
-	return k.execute(os.Args[1:])
+	return k.report(k.execute(os.Args[1:]))
 }
 
-// Handle executes the console application with provided arguments.
+// Handle executes the console application with provided arguments. A
+// command's error is printed to stderr, once, and returned.
 func (k *Kernel) Handle(args []string) error {
 	k.rootCmd.SetArgs(args)
-	return k.execute(args)
+	return k.report(k.execute(args))
+}
+
+// report prints a command's error to the root's error stream.
+func (k *Kernel) report(err error) error {
+	if err != nil {
+		fmt.Fprintln(k.rootCmd.ErrOrStderr(), "Error:", err)
+	}
+	return err
+}
+
+// usageHint marks an argument error with where the usage is: with the
+// usage dump silenced, "accepts 1 arg(s), received 0" alone does not say
+// what the arguments are.
+func usageHint(cmd *cobra.Command, err error) error {
+	if strings.Contains(err.Error(), "\nUsage: ") {
+		return err // a cli.Command says so already
+	}
+	return fmt.Errorf("%w\nUsage: %s (see %s --help)", err, cmd.UseLine(), cmd.CommandPath())
+}
+
+// hintArguments wraps every command's argument check, once, so a wrong
+// argument count points at the usage, whichever way the command was
+// written.
+func (k *Kernel) hintArguments(cmd *cobra.Command) {
+	if k.hinted == nil {
+		k.hinted = make(map[*cobra.Command]bool)
+	}
+	if !k.hinted[cmd] {
+		k.hinted[cmd] = true
+		if check := cmd.Args; check != nil {
+			cmd.Args = func(cmd *cobra.Command, args []string) error {
+				if err := check(cmd, args); err != nil {
+					return usageHint(cmd, err)
+				}
+				return nil
+			}
+		}
+	}
+	for _, child := range cmd.Commands() {
+		k.hintArguments(child)
+	}
 }
 
 // execute runs the command args name, in a span of its own when the
 // application is traced (see genesys.Configure().WithTracing). The
 // command reads the span's context from cmd.Context().
 func (k *Kernel) execute(args []string) error {
+	k.hintArguments(k.rootCmd)
 	provider, _ := container.Resolve[trace.TracerProvider](k.app)
 	if provider == nil {
 		return k.rootCmd.Execute()

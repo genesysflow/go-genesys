@@ -132,7 +132,7 @@ func Check(dir string) error {
 type pkg struct {
 	name        string
 	structs     map[string]*structDecl
-	models      []string          // struct types that embed database.Model, in source order
+	models      []string          // the package's models (see isModel), in source order
 	identifiers map[string]string // package-level names, to where they are declared
 }
 
@@ -151,6 +151,7 @@ func load(dir string) (*pkg, error) {
 	fset := token.NewFileSet()
 	p := &pkg{structs: map[string]*structDecl{}, identifiers: map[string]string{}}
 	var order []string
+	tableNamers := map[string]bool{} // types declaring a TableName method
 
 	// A file named for one platform - post_linux.go, post_windows_amd64.go
 	// - is compiled on that platform alone, so, like a //go:build file,
@@ -201,6 +202,10 @@ func load(dir string) (*pkg, error) {
 			case *ast.FuncDecl:
 				if decl.Recv == nil {
 					p.identifiers[decl.Name.Name] = "a function in " + name
+				} else if decl.Name.Name == "TableName" && len(decl.Recv.List) == 1 {
+					if receiver := receiverTypeName(decl.Recv.List[0].Type); receiver != "" {
+						tableNamers[receiver] = true
+					}
 				}
 			case *ast.GenDecl:
 				for _, spec := range decl.Specs {
@@ -221,12 +226,76 @@ func load(dir string) (*pkg, error) {
 		}
 	}
 
+	embedded := map[string]bool{} // structs another struct of the package embeds
 	for _, name := range order {
-		if p.embedsModel(name, map[string]bool{}) {
+		for _, field := range p.structs[name].spec.Fields.List {
+			if ident, ok := field.Type.(*ast.Ident); ok && len(field.Names) == 0 {
+				embedded[ident.Name] = true
+			}
+		}
+	}
+	for _, name := range order {
+		if p.isModel(name, embedded, tableNamers) {
 			p.models = append(p.models, name)
 		}
 	}
 	return p, nil
+}
+
+// isModel reports whether a struct is one of the package's models. The
+// database package accepts any struct as a model, database.Model or not,
+// so the generator takes, besides every struct embedding database.Model,
+// each exported struct that says it maps a table - a TableName method,
+// or a field tagged db or rel - unless another struct of the package
+// embeds it: that is a set of shared columns, not a table of its own.
+// A struct with none of these marks cannot be told from a plain Go type
+// and gets no descriptor.
+func (p *pkg) isModel(name string, embedded, tableNamers map[string]bool) bool {
+	if p.embedsModel(name, map[string]bool{}) {
+		return true
+	}
+	if embedded[name] || !ast.IsExported(name) {
+		return false
+	}
+	return tableNamers[name] || p.hasTaggedField(name, map[string]bool{})
+}
+
+// hasTaggedField reports whether a struct has a field tagged db or rel,
+// directly or through another of the package's structs it embeds.
+func (p *pkg) hasTaggedField(name string, seen map[string]bool) bool {
+	decl, ok := p.structs[name]
+	if !ok || seen[name] {
+		return false
+	}
+	seen[name] = true
+	for _, field := range decl.spec.Fields.List {
+		if field.Tag != nil {
+			if raw, err := strconv.Unquote(field.Tag.Value); err == nil {
+				tag := reflect.StructTag(raw)
+				if column, _, _ := strings.Cut(tag.Get("db"), ","); column != "" && column != "-" {
+					return true
+				}
+				if tag.Get("rel") != "" {
+					return true
+				}
+			}
+		}
+		if ident, ok := field.Type.(*ast.Ident); ok && len(field.Names) == 0 && p.hasTaggedField(ident.Name, seen) {
+			return true
+		}
+	}
+	return false
+}
+
+// receiverTypeName is the type a method is declared on: T for (T) and (*T).
+func receiverTypeName(expr ast.Expr) string {
+	if star, ok := expr.(*ast.StarExpr); ok {
+		expr = star.X
+	}
+	if ident, ok := expr.(*ast.Ident); ok {
+		return ident.Name
+	}
+	return ""
 }
 
 // buildConstrained reports whether a file carries a //go:build line; such

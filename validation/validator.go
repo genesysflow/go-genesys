@@ -361,6 +361,12 @@ func (v *Validator) defaultMessage(fe validator.FieldError, fieldNameOverride st
 		return field + " must be valid JSON"
 	case "datetime":
 		return field + " must be a valid datetime"
+	case "date_format":
+		return field + " must be a date in the format " + fe.Param()
+	case "after":
+		return field + " must be a date after " + fe.Param()
+	case "before":
+		return field + " must be a date before " + fe.Param()
 	case "eqfield":
 		return field + " must match " + fe.Param()
 	case "nefield":
@@ -382,6 +388,15 @@ func (v *Validator) defaultMessage(fe validator.FieldError, fieldNameOverride st
 	default:
 		return field + " failed validation: " + fe.Tag()
 	}
+}
+
+// AttributeName is the name messages give a field: one set with
+// SetAttributeNames or a form request's Attributes(), a translation under
+// validation.attributes.<field>, or the field's own name in Title Case.
+func (v *Validator) AttributeName(field string) string {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.getAttributeName(field)
 }
 
 // getAttributeName returns the display name for a field.
@@ -717,4 +732,44 @@ func presenceRulesIn(rule string) string {
 		}
 	}
 	return strings.Join(kept, ",")
+}
+
+// UnknownRuleError is CheckTag's answer for a rule name the validator
+// does not know.
+type UnknownRuleError struct {
+	Name string
+}
+
+func (e *UnknownRuleError) Error() string {
+	return fmt.Sprintf("validation: unknown rule %q", e.Name)
+}
+
+// CheckTag reports whether every rule a validate tag names is one the
+// validator knows - go-playground's, the framework's, or one registered
+// with RegisterValidation - without running any of them: no value is
+// checked and no database is asked. An unknown name is an
+// *UnknownRuleError; a tag that does not parse, another error.
+//
+// A struct validated with a tag naming an unknown rule panics, as does a
+// rule.Custom naming one; this is how to find out beforehand.
+func (v *Validator) CheckTag(tag string) (err error) {
+	defer func() {
+		recovered := recover()
+		if recovered == nil {
+			return
+		}
+		message := fmt.Sprint(recovered)
+		const undefined = "Undefined validation function '"
+		if rest, ok := strings.CutPrefix(message, undefined); ok {
+			if name, _, found := strings.Cut(rest, "'"); found {
+				err = &UnknownRuleError{Name: name}
+				return
+			}
+		}
+		err = fmt.Errorf("validation: %s", message)
+	}()
+	// A nil value is never handed to a rule: the tag is parsed, which is
+	// where an unknown name panics, and nothing more.
+	_ = v.validate.Var(nil, tag)
+	return nil
 }

@@ -1,18 +1,19 @@
 package jobs
 
-// {{.Name}} is a queueable job. Register it before starting workers:
+// {{.Name}} is a queued job. Register it in bootstrap/app.go, so a worker
+// can turn a payload back into the job:
 //
-//	queue.Register[{{.Name}}]()
+//	WithJobs(&jobs.{{.Name}}{})
 //
-// Dispatch it with:
+// Dispatch it with the request's context, so tracing follows it:
 //
-//	queuefacade.Dispatch(&{{.Name}}{ /* fields */ })
+//	queue.Dispatch(ctx.Context(), q, &jobs.{{.Name}}{ /* fields */ })
 type {{.Name}} struct {
 	// Exported fields are serialized into the queue payload.
 }
 
-// Handle executes the job.
+// Handle does the work. An error retries the job, then records it as
+// failed (queue:failed).
 func (j *{{.Name}}) Handle() error {
-	// Do the work here.
 	return nil
 }

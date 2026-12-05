@@ -41,6 +41,10 @@ func (g *TokenGuard) TokenFromRequest(ctx *http.Context) string {
 // User returns the authenticated user, or nil. The lookup is cached for
 // the rest of the request.
 func (g *TokenGuard) User(ctx *http.Context) Authenticatable {
+	// In a test, the user a TestCase's ActingAs names comes first.
+	if user, _, ok := actingUser(ctx); ok {
+		return user
+	}
 	if cached := ctx.Get(g.cacheKey()); cached != nil {
 		if user, ok := cached.(Authenticatable); ok {
 			return user

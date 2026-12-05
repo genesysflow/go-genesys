@@ -2,6 +2,7 @@ package providers
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/genesysflow/go-genesys/container"
 	"github.com/genesysflow/go-genesys/contracts"
@@ -19,7 +20,14 @@ type SessionServiceProvider struct {
 	Config *session.Config
 }
 
+// sessionDrivers are the drivers session.driver may name.
+var sessionDrivers = []string{"memory", "file", "database", "redis"}
+
 // Register registers the session services.
+//
+// An unknown session.driver, or a file driver whose directory cannot be
+// made, fails the registration - and so the boot - rather than keeping
+// sessions in memory.
 func (p *SessionServiceProvider) Register(app contracts.Application) error {
 	p.app = app
 	cfg := app.GetConfig()
@@ -57,6 +65,30 @@ func (p *SessionServiceProvider) Register(app contracts.Application) error {
 		}
 		if table := cfg.GetString("session.table"); table != "" {
 			sessionConfig.Table = table
+		}
+	}
+
+	if sessionConfig.CustomStorage == nil {
+		switch sessionConfig.Storage {
+		case "memory", "", "redis", "database":
+		case "file":
+			// session.NewManager falls back to memory when the directory
+			// cannot be made, and every session is then lost on restart
+			// without a word; made here, the failure stops the boot.
+			path := sessionConfig.Path
+			if path == "" {
+				path = "storage/sessions"
+			}
+			storage, err := session.NewFileStorage(path)
+			if err != nil {
+				return err
+			}
+			sessionConfig.CustomStorage = storage
+		default:
+			// An unknown driver used to mean memory: sessions that do
+			// not survive a restart or reach a second instance.
+			return fmt.Errorf("session: session.driver is %q, which is not a session driver (one of %s)",
+				sessionConfig.Storage, strings.Join(sessionDrivers, ", "))
 		}
 	}
 

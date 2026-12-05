@@ -520,3 +520,22 @@ func TestPostgresCompileAlterEmitsColumnComments(t *testing.T) {
 		`ALTER TABLE "posts" ADD COLUMN "title" VARCHAR(200) NOT NULL`,
 	}, stmts)
 }
+
+// Changing a column to an Enum replaces its CHECK constraint, so the
+// column is limited to the new values rather than any string.
+func TestPostgresCompileModifyColumnToEnumReplacesItsCheck(t *testing.T) {
+	g := &PostgresGrammar{}
+	col := &ColumnDefinition{Name: "status", Type: "enum", Allowed: []string{"draft", "published", "archived"}}
+
+	stmts, err := g.CompileModifyColumn("posts", *col)
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		`ALTER TABLE "posts" DROP CONSTRAINT IF EXISTS "posts_status_check"`,
+		`ALTER TABLE "posts" ALTER COLUMN "status" TYPE VARCHAR(255)`,
+		`ALTER TABLE "posts" ADD CONSTRAINT "posts_status_check" CHECK ("status" IN ('draft', 'published', 'archived'))`,
+	}, stmts)
+
+	long := &ColumnDefinition{Name: "a_status_column_with_a_rather_long_name", Type: "enum", Allowed: []string{"x"}}
+	_, err = g.CompileModifyColumn("a_table_with_a_rather_long_name_too", *long)
+	require.Error(t, err, "a constraint name PostgreSQL would shorten cannot be found to replace")
+}

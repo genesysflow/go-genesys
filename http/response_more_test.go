@@ -194,6 +194,28 @@ func TestResponseRedirectRouteUnknownNameErrors(t *testing.T) {
 	assert.Empty(t, resp.Header.Get("Location"), "nothing was sent")
 }
 
+// A parameter the route needs and the params leave out is an error, not
+// a redirect to the route's pattern - /users/:id/posts/:slug.
+func TestResponseRedirectRouteMissingParamErrors(t *testing.T) {
+	app := newTestApp()
+	router := NewRouter(&mockApplication{}, app)
+
+	router.GET("/users/:id/posts/:slug", func(ctx *Context) error { return nil }).Name("users.posts.show")
+
+	var redirectErr error
+	router.GET("/go", func(ctx *Context) error {
+		redirectErr = NewResponse(ctx.FiberCtx()).RedirectRoute("users.posts.show", map[string]any{"id": 7})
+		return ctx.String("still here")
+	})
+
+	resp, err := app.Test(httptest.NewRequest("GET", "/go", nil), fiber.TestConfig{Timeout: 0})
+	require.NoError(t, err)
+
+	require.Error(t, redirectErr)
+	assert.Contains(t, redirectErr.Error(), `route "users.posts.show" needs "slug"`)
+	assert.Empty(t, resp.Header.Get("Location"), "nothing was sent")
+}
+
 // A Response built outside the router - raw Fiber middleware, say - has no
 // route table to consult, and says so rather than guessing.
 func TestResponseRedirectRouteWithoutRouterErrors(t *testing.T) {

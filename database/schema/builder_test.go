@@ -458,12 +458,12 @@ func TestPostgresGrammarWrapColumn(t *testing.T) {
 
 func TestSQLiteGrammarWrapTable(t *testing.T) {
 	g := &SQLiteGrammar{}
-	assert.Equal(t, `"users"`, g.WrapTable("users"))
+	assert.Equal(t, "`users`", g.WrapTable("users"))
 }
 
 func TestSQLiteGrammarWrapColumn(t *testing.T) {
 	g := &SQLiteGrammar{}
-	assert.Equal(t, `"name"`, g.WrapColumn("name"))
+	assert.Equal(t, "`name`", g.WrapColumn("name"))
 }
 
 func TestBuilderTable(t *testing.T) {

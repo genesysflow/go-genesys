@@ -3,19 +3,23 @@ package commands
 import (
 	"fmt"
 	"net"
-	"path/filepath"
 	"time"
 
-	"github.com/genesysflow/go-genesys/container"
 	"github.com/genesysflow/go-genesys/contracts"
-	"github.com/genesysflow/go-genesys/http"
-	"github.com/genesysflow/go-genesys/http/middleware"
+	"github.com/genesysflow/go-genesys/env"
 	"github.com/genesysflow/go-genesys/providers"
 	"github.com/genesysflow/go-genesys/telemetry"
 	"github.com/spf13/cobra"
 )
 
+// defaultPort is where serve listens when neither --port nor PORT says
+// otherwise.
+const defaultPort = "3000"
+
 // ServeCommand creates the serve command.
+//
+// The port defaults to the PORT environment variable - which the
+// scaffolded .env sets - and to 3000 without one; --port overrides both.
 func ServeCommand(app contracts.Application) *cobra.Command {
 	var port string
 	var host string
@@ -26,107 +30,33 @@ func ServeCommand(app contracts.Application) *cobra.Command {
 		Short:       "Run the development server",
 		Long:        `Start the development server for your application.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// The flags parsed; a failure from here on is the
+			// application's, and the usage text would bury it.
+			cmd.SilenceUsage = true
 			return runServer(app, host, port)
 		},
 	}
 
-	cmd.Flags().StringVarP(&port, "port", "p", "3000", "Port to run the server on")
+	cmd.Flags().StringVarP(&port, "port", "p", env.Get("PORT", defaultPort), "Port to run the server on ($PORT when set)")
 	cmd.Flags().StringVarP(&host, "host", "H", "localhost", "Host to bind the server to")
 
 	return cmd
 }
 
 func runServer(app contracts.Application, host, port string) error {
-	logger := app.GetLogger()
-
-	// Try to get routes callback from container
-	var routesCallback func(*http.Router)
-	if routes, err := container.Resolve[func(*http.Router)](app); err == nil {
-		routesCallback = routes
-	}
-
-	// Try to get middleware from container
-	var globalMiddleware []http.MiddlewareFunc
-	if mw, err := container.Resolve[[]http.MiddlewareFunc](app); err == nil {
-		globalMiddleware = mw
-	}
-
-	// Try to get kernel config from container (optional).
-	// If not found, the RouteServiceProvider will use http.DefaultKernelConfig()
-	// with sensible defaults (4MB body limit, 30s timeouts, etc.).
-	// Register a custom config via app.InstanceType(&http.KernelConfig{...}) to override.
-	var kernelConfig *http.KernelConfig
-	if cfg, err := container.Resolve[*http.KernelConfig](app); err == nil {
-		kernelConfig = cfg
-	}
-
-	// If no routes callback, use default
-	if routesCallback == nil {
-		routesCallback = func(r *http.Router) {
-			r.GET("/", func(ctx *http.Context) error {
-				return ctx.JSONResponse(map[string]any{
-					"message": "Welcome to Go-Genesys!",
-					"version": "1.0.0",
-				})
-			})
-
-			r.GET("/health", func(ctx *http.Context) error {
-				return ctx.JSONResponse(map[string]any{
-					"status": "ok",
-				})
-			})
-		}
-	}
-
-	// If no middleware, use defaults
-	if globalMiddleware == nil {
-		globalMiddleware = []http.MiddlewareFunc{
-			middleware.RequestID(),
-			middleware.Recover(logger),
-			middleware.Logger(logger),
-			middleware.CORS(),
-			middleware.Maintenance(middleware.MaintenanceConfig{
-				Path: filepath.Join(app.BasePath(), middleware.DefaultDownFilePath),
-			}),
-		}
-	}
-
-	// Create route service provider. Register dedupes by type, so this
-	// no-ops when the bootstrap already registered one - the kernel is
-	// then resolved from the container below.
-	routeProvider := &providers.RouteServiceProvider{
-		Routes:       routesCallback,
-		Middleware:   globalMiddleware,
-		KernelConfig: kernelConfig,
-	}
-	app.Register(routeProvider)
-
-	if err := app.Boot(); err != nil {
-		return fmt.Errorf("failed to boot application: %w", err)
-	}
-
-	kernel, err := resolveKernel(app, routeProvider)
+	// The kernel is built the one way route:list and the test helpers
+	// build it. A route file that fails - a template naming a route that
+	// does not exist, an unknown middleware alias, a panic - stops the
+	// server here rather than letting it start with routes missing.
+	kernel, err := providers.HTTPKernel(app)
 	if err != nil {
-		return err
+		return fmt.Errorf("serve: the server was not started: %w", err)
 	}
 
+	logger := app.GetLogger()
 	addr := net.JoinHostPort(host, port)
 	logger.Info("Starting server", "host", host, "port", port)
 	fmt.Printf("Server starting at http://%s\n", addr)
 
 	return kernel.RunWithGracefulShutdown(addr, 10*time.Second)
-}
-
-// resolveKernel returns the provider's kernel, falling back to the one
-// a previously registered RouteServiceProvider bound in the container
-// (app.Register dedupes by type, leaving ours empty in that case).
-func resolveKernel(app contracts.Application, routeProvider *providers.RouteServiceProvider) (*http.Kernel, error) {
-	if kernel := routeProvider.Kernel(); kernel != nil {
-		return kernel, nil
-	}
-	kernel, err := container.Resolve[*http.Kernel](app)
-	if err != nil {
-		return nil, fmt.Errorf("no HTTP kernel available - register a RouteServiceProvider: %w", err)
-	}
-	return kernel, nil
 }

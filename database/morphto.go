@@ -75,7 +75,7 @@ func loadMorphTo(driver string, executor query.Executor, models reflect.Value, r
 	keysByType := make(map[string]map[string]bool)
 	for i := 0; i < models.Len(); i++ {
 		model := models.Index(i)
-		alias := fmt.Sprint(model.FieldByIndex(typeField.index).Interface())
+		alias := keyString(model.FieldByIndex(typeField.index).Interface())
 		key := keyString(model.FieldByIndex(idField.index).Interface())
 		if alias == "" || key == "" {
 			continue
@@ -144,11 +144,15 @@ func loadMorphTo(driver string, executor query.Executor, models reflect.Value, r
 	// interface field.
 	for i := 0; i < models.Len(); i++ {
 		model := models.Index(i)
-		alias := fmt.Sprint(model.FieldByIndex(typeField.index).Interface())
+		alias := keyString(model.FieldByIndex(typeField.index).Interface())
 		key := keyString(model.FieldByIndex(idField.index).Interface())
 
 		related, ok := relatedByType[alias][key]
 		if !ok {
+			// Nothing to point at - a NULL morph, an unknown type, a
+			// deleted row: clear what an earlier load left.
+			field := model.FieldByIndex(rel.fieldIndex)
+			field.Set(reflect.Zero(field.Type()))
 			continue
 		}
 

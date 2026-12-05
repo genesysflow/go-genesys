@@ -164,7 +164,7 @@ func TestBuildDSN(t *testing.T) {
 				Driver:   "sqlite",
 				Database: "/path/to/database.db",
 			},
-			expected: "/path/to/database.db",
+			expected: "/path/to/database.db?_time_format=sqlite&_timezone=UTC&_busy_timeout=5000",
 		},
 		{
 			name: "sqlite3",
@@ -172,7 +172,7 @@ func TestBuildDSN(t *testing.T) {
 				Driver:   "sqlite3",
 				Database: ":memory:",
 			},
-			expected: ":memory:",
+			expected: ":memory:?_time_format=sqlite&_timezone=UTC&_busy_timeout=5000",
 		},
 	}
 

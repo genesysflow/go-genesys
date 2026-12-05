@@ -249,3 +249,37 @@ func TestDispatchUniqueIgnoresTheDispatchTrace(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, pushed, "a wrapped job's own UniqueID")
 }
+
+// A job WithoutOverlapping puts back is reported as deferred, and does
+// not use up an attempt: with one try it still runs once the lock frees.
+func TestOverlapReleaseIsDeferredAndUsesNoAttempt(t *testing.T) {
+	queue.Register[exclusiveJob]()
+	store := cache.NewMemoryStore()
+	q := queue.NewMemoryQueue()
+	require.NoError(t, q.Push(&exclusiveJob{Key: "held"}))
+
+	var results []queue.JobResult
+	worker := queue.NewWorker(q).Use(queue.WithoutOverlapping(store, time.Minute))
+	worker.Tries = 1
+	worker.Backoff = 0
+	worker.OnJob = func(result queue.JobResult) { results = append(results, result) }
+
+	held, err := store.Add("queue:overlap:held", 1, time.Minute)
+	require.NoError(t, err)
+	require.True(t, held)
+	processed, err := worker.RunOnce()
+	require.NoError(t, err)
+	require.True(t, processed)
+
+	require.NoError(t, store.Forget("queue:overlap:held"))
+	processed, err = worker.RunOnce()
+	require.NoError(t, err)
+	require.True(t, processed)
+
+	require.Len(t, results, 2)
+	assert.Equal(t, queue.JobDeferred, results[0].Status)
+	assert.ErrorIs(t, results[0].Err, queue.ErrOverlapping)
+	assert.Equal(t, 1, results[0].Attempt, "the deferred attempt reports its own one-based number")
+	assert.Equal(t, queue.JobDone, results[1].Status, "the deferral used no attempt, so the one try remains")
+	assert.Equal(t, 1, results[1].Attempt)
+}

@@ -5,12 +5,15 @@ package schedule
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/genesysflow/go-genesys/cache"
+	"github.com/genesysflow/go-genesys/clock"
+	"github.com/genesysflow/go-genesys/contracts"
 )
 
 // Event is a scheduled task.
@@ -22,7 +25,7 @@ type Event struct {
 
 	overlapping bool // allow overlapping runs (default: prevented)
 	running     sync.Mutex
-	err         error // deferred parse error, surfaced on run
+	err         error // what is wrong with the schedule; see Err
 
 	// Constraints, all checked when the event comes due.
 	location     *time.Location
@@ -51,7 +54,59 @@ type Schedule struct {
 	events      []*Event
 	environment string
 	cache       cache.Store
+	app         contracts.Application
 	mu          sync.Mutex
+}
+
+// SetApp gives the schedule the application it runs in, for tasks that
+// need its services. The ScheduleServiceProvider calls this.
+func (s *Schedule) SetApp(app contracts.Application) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.app = app
+}
+
+// App returns the application the schedule runs in - nil for a schedule
+// built with New outside one. A task resolves what it needs from it when
+// it runs, typed configuration included:
+//
+//	WithSchedule(func(s *schedule.Schedule) {
+//	    s.Call(func() error {
+//	        settings := container.MustResolve[*settings.Billing](s.App())
+//	        return billing.Charge(settings.Gateway)
+//	    }).Daily()
+//	})
+//
+// The schedule is defined while providers register, before they boot:
+// resolve services inside the task, not around it.
+func (s *Schedule) App() contracts.Application {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.app
+}
+
+// Err reports every task whose schedule is invalid - a cron expression
+// that does not parse, a time of day that does not exist, an unknown
+// timezone, a task with nothing to run - naming each task. Such a task
+// could never run, so the ScheduleServiceProvider refuses to boot the
+// application while Err is not nil.
+func (s *Schedule) Err() error {
+	var problems []error
+	for i, event := range s.Events() {
+		if err := event.Err(); err != nil {
+			problems = append(problems, fmt.Errorf("scheduled task %s: %w", event.name(i+1), err))
+		}
+	}
+	return errors.Join(problems...)
+}
+
+// name identifies the event in an error: its description, or its
+// position in the schedule.
+func (e *Event) name(position int) string {
+	if e.description != "" {
+		return fmt.Sprintf("%q", e.description)
+	}
+	return fmt.Sprintf("#%d", position)
 }
 
 // New creates an empty schedule.
@@ -99,11 +154,33 @@ func (e *Event) Expression() string {
 	return e.expr
 }
 
+// Err reports what is wrong with the event's schedule, or nil. An event
+// with an error is never due, and Run returns the error.
+func (e *Event) Err() error {
+	if e.err != nil {
+		return e.err
+	}
+	if e.run == nil {
+		return errors.New("schedule: the task has nothing to run")
+	}
+	return nil
+}
+
+// fail records a problem with the event's schedule. Problems accumulate:
+// a later valid call does not hide an earlier invalid one.
+func (e *Event) fail(err error) {
+	e.err = errors.Join(e.err, err)
+}
+
 // Cron schedules the event with a raw 5-field cron expression.
 func (e *Event) Cron(expr string) *Event {
 	spec, err := parseCron(expr)
 	if err != nil {
-		e.err = err
+		e.fail(err)
+		// Not the previous expression: a listing would show that as the
+		// schedule.
+		e.spec = nil
+		e.expr = expr
 		return e
 	}
 	e.spec = spec
@@ -138,7 +215,8 @@ func (e *Event) Daily() *Event { return e.Cron("0 0 * * *") }
 func (e *Event) DailyAt(at string) *Event {
 	t, err := time.Parse("15:04", at)
 	if err != nil {
-		e.err = fmt.Errorf("schedule: DailyAt expects HH:MM, got %q", at)
+		e.fail(fmt.Errorf("schedule: DailyAt expects HH:MM, got %q", at))
+		e.spec = nil
 		return e
 	}
 	return e.Cron(fmt.Sprintf("%d %d * * *", t.Minute(), t.Hour()))
@@ -151,7 +229,8 @@ func (e *Event) Weekly() *Event { return e.Cron("0 0 * * 0") }
 func (e *Event) WeeklyOn(day int, at string) *Event {
 	t, err := time.Parse("15:04", at)
 	if err != nil {
-		e.err = fmt.Errorf("schedule: WeeklyOn expects HH:MM, got %q", at)
+		e.fail(fmt.Errorf("schedule: WeeklyOn expects HH:MM, got %q", at))
+		e.spec = nil
 		return e
 	}
 	return e.Cron(fmt.Sprintf("%d %d * * %d", t.Minute(), t.Hour(), day))
@@ -303,12 +382,15 @@ func (e *Event) label() string {
 // may overlap); onResult must therefore be safe for concurrent calls.
 func (s *Schedule) Work(ctx context.Context, onResult func(label string, err error)) error {
 	for {
-		now := time.Now()
+		// The application's clock, so a test that freezes it decides
+		// which minute is evaluated. A frozen clock makes every tick the
+		// same minute, a wait of under a minute apart: never a spin.
+		now := clock.Now()
 		next := now.Truncate(time.Minute).Add(time.Minute)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(time.Until(next)):
+		case <-time.After(next.Sub(now)):
 		}
 
 		go func(tick time.Time) {

@@ -37,6 +37,50 @@ func mustInstance() *notifications.Manager {
 	return instance
 }
 
+// TB is the part of testing.TB Fake needs.
+type TB interface {
+	Helper()
+	Cleanup(func())
+}
+
+// Fake makes the notification manager record instead of deliver until
+// the test ends - Laravel's Notification::fake() - and returns the
+// recording to assert against:
+//
+//	sent := notify.Fake(t)
+//	// ... the code under test ...
+//	notifications.AssertSent[InvoicePaid](t, sent)
+//
+// It fakes the manager itself, so what reaches it any other way - the
+// container, SendQueued, a worker delivering a queued notification -
+// is recorded too. With no manager installed, it installs one for the
+// test. The manager is process-wide, so a test that fakes it must not
+// run in parallel with one that sends notifications for real.
+func Fake(t TB) *notifications.Fake {
+	t.Helper()
+	mu.Lock()
+	manager := instance
+	installed := manager == nil
+	if installed {
+		manager = notifications.New()
+		instance = manager
+	}
+	mu.Unlock()
+
+	fake := manager.Fake()
+	t.Cleanup(func() {
+		manager.Unfake()
+		if installed {
+			mu.Lock()
+			if instance == manager {
+				instance = nil
+			}
+			mu.Unlock()
+		}
+	})
+	return fake
+}
+
 // Send delivers a notification on every channel it declares.
 func Send(notifiable notifications.Notifiable, notification notifications.Notification) error {
 	return mustInstance().Send(notifiable, notification)

@@ -13,9 +13,9 @@ A Go web application built with Go-Genesys framework.
 go mod tidy
 ```
 
-2. Generate the application key (written to `.env`):
+2. Run the migrations (the database is `storage/database.sqlite`):
 ```bash
-go run . key:generate
+go run . migrate
 ```
 
 3. Run the development server:
@@ -25,6 +25,9 @@ go run . serve
 
 The server will start at http://localhost:3000
 
+`genesys new` already set `APP_KEY` in `.env`; `genesys key:generate`
+makes a new one.
+
 ## Project Structure
 
 ```
@@ -33,9 +36,14 @@ The server will start at http://localhost:3000
 │   ├── controllers/     # HTTP controllers
 │   ├── middleware/      # Custom middleware
 │   └── providers/       # Service providers
-├── config/              # Configuration files
+├── bootstrap/app.go     # The application's configuration
+├── config/              # Configuration files (app, database, queue, cache, mail...)
+├── database/
+│   ├── migrations/      # Migrations
+│   └── schema/          # schema.sql, dumped after each migrate
 ├── routes/              # Route definitions
-├── storage/             # Logs, cache, sessions
+├── storage/             # Logs, cache, sessions, the SQLite database
+├── tests/               # Tests that boot the application
 ├── .env                 # Environment variables
 ├── go.mod
 └── main.go
@@ -47,8 +55,13 @@ The server will start at http://localhost:3000
 # Run the server
 go run . serve
 
-# Every command the application has (generators, migrations, queues...)
+# Every command the application has (migrations, queues, routes...)
 go run . --help
+
+# Generators - genesys runs them without building the application,
+# so they work while it does not compile
+genesys make:model Post -m
+genesys make:controller PostController -r
 
 # Build the application
 go build -o {{.LowerName}}

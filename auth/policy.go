@@ -40,9 +40,11 @@ type policy struct {
 // ViewAny answers "view-any" and "viewAny".
 //
 // Registration fails when a method looks like an ability but has the
-// wrong signature, and when nothing usable is found: a policy that
-// resolves nothing denies everything, which is indistinguishable from a
-// working policy that says no.
+// wrong signature, when an ability takes a model other than T - a
+// TaskPolicy registered for Project, whose checks could never receive
+// the model they were written for - and when nothing usable is found: a
+// policy that resolves nothing denies everything, which is
+// indistinguishable from a working policy that says no.
 func RegisterPolicy[T any](gate *Gate, value any) error {
 	if value == nil {
 		return fmt.Errorf("auth: policy for %s is nil", modelTypeName[T]())
@@ -50,6 +52,9 @@ func RegisterPolicy[T any](gate *Gate, value any) error {
 
 	resolved, err := resolvePolicy(value)
 	if err != nil {
+		return err
+	}
+	if err := resolved.checkModel(modelType[T]()); err != nil {
 		return err
 	}
 
@@ -62,6 +67,45 @@ func RegisterPolicy[T any](gate *Gate, value any) error {
 
 	return nil
 }
+
+// PolicyBinding is a policy bound to the model it governs, for
+// genesys.Configure().WithPolicies. Make one with PolicyFor.
+type PolicyBinding struct {
+	model    string
+	register func(gate *Gate) error
+}
+
+// PolicyFor binds a policy to the model M - Laravel's
+// `Gate::policy(Post::class, PostPolicy::class)` - for the builder to
+// register once the gate exists:
+//
+//	genesys.Configure().WithPolicies(
+//	    auth.PolicyFor[models.Post](&policies.PostPolicy{}),
+//	    auth.PolicyFor[models.Comment](&policies.CommentPolicy{}),
+//	)
+//
+// Everything RegisterPolicy refuses - an ability with the wrong
+// signature, one that takes another model, a policy with no abilities -
+// stops the application at boot.
+func PolicyFor[M any, P any](policy P) PolicyBinding {
+	return PolicyBinding{
+		model: modelTypeName[M](),
+		register: func(gate *Gate) error {
+			return RegisterPolicy[M](gate, policy)
+		},
+	}
+}
+
+// Register registers the binding with gate, as RegisterPolicy does.
+func (b PolicyBinding) Register(gate *Gate) error {
+	if b.register == nil {
+		return fmt.Errorf("auth: empty PolicyBinding - make one with auth.PolicyFor")
+	}
+	return b.register(gate)
+}
+
+// Model names the model the binding governs.
+func (b PolicyBinding) Model() string { return b.model }
 
 // resolvePolicy reflects over a policy value's exported methods.
 func resolvePolicy(value any) (*policy, error) {
@@ -102,6 +146,30 @@ func resolvePolicy(value any) (*policy, error) {
 	return resolved, nil
 }
 
+// checkModel confirms every ability that takes a model takes model: the
+// struct, or a pointer to it.
+func (p *policy) checkModel(model reflect.Type) error {
+	names := make([]string, 0, len(p.abilities))
+	for name := range p.abilities {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	for _, name := range names {
+		method := p.abilities[name]
+		if !method.wantsModel {
+			continue
+		}
+		param := method.fn.Type().In(1)
+		if model.AssignableTo(param) || reflect.PointerTo(model).AssignableTo(param) {
+			continue
+		}
+		return fmt.Errorf("auth: policy %s is registered for %s, but its %q ability takes %s - register it for the model it checks",
+			p.valueType, model, name, param)
+	}
+	return nil
+}
+
 // authenticatableType is the interface a policy method's first argument
 // must accept.
 var authenticatableType = reflect.TypeOf((*Authenticatable)(nil)).Elem()
@@ -128,6 +196,12 @@ func abilityName(method string) string {
 func kebab(name string) string {
 	return strings.ReplaceAll(support.ToSnakeCase(name), "_", "-")
 }
+
+// NormalizeAbility is the form the gate looks an ability up by, and the
+// one a policy method answers under: "viewAny", "view_any", "view-any"
+// and the method ViewAny are all "view-any". Tools that check ability
+// strings against policies use it to agree with the gate.
+func NormalizeAbility(ability string) string { return normalizeAbility(ability) }
 
 // normalizeAbility renders an ability in the canonical kebab-case form,
 // so "viewAny", "view_any", and "view-any" all address ViewAny.

@@ -184,8 +184,9 @@ func TestScheduleTestUnknownTask(t *testing.T) {
 	}))
 	require.NoError(t, app.Boot())
 
-	_, err := runCommand(t, app, commands.ScheduleTestCommand(app), "does not exist")
-	assert.Error(t, err)
+	_, err := runCommand(t, app, commands.ScheduleTestCommand(app), "nightly reprot")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `the scheduled tasks are "nightly report"`, "a typo is answered with the names that exist")
 }
 
 // --- event:list ------------------------------------------------------

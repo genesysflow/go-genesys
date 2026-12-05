@@ -1,0 +1,30 @@
+package migrations
+
+import "github.com/genesysflow/go-genesys/database/schema"
+
+// {{.Name}} creates the users table the authentication scaffolding signs
+// users in against.
+type {{.Name}} struct{}
+
+// Name returns the migration name.
+func (m *{{.Name}}) Name() string {
+	return "{{.Timestamp}}_{{.LowerName}}"
+}
+
+// Up creates the users table.
+func (m *{{.Name}}) Up(builder *schema.Builder) error {
+	return builder.Create("users", func(table *schema.Blueprint) {
+		table.ID()
+		table.String("name", 255)
+		table.String("email", 255).Unique()
+		table.String("password", 255)
+		// The remember-me token, stored hashed (a SHA-256 hex digest).
+		table.String("remember_token", 100).Nullable()
+		table.Timestamps()
+	})
+}
+
+// Down drops the users table.
+func (m *{{.Name}}) Down(builder *schema.Builder) error {
+	return builder.DropIfExists("users")
+}

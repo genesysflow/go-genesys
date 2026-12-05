@@ -2,12 +2,22 @@ package tests
 
 import (
 	"testing"
+
+	"{{.Module}}/bootstrap"
+
+	"github.com/genesysflow/go-genesys/testutil/apptest"
 )
 
-// Test{{.Name}} exercises the behaviour it names.
+// Test{{.Name}} boots the application as `serve` does, against a private
+// in-memory database with the migrations run, and drives it over HTTP.
 func Test{{.Name}}(t *testing.T) {
-	// Arrange, act, assert. For HTTP:
+	app := apptest.Boot(t, bootstrap.App)
+
+	app.HTTP().Get("/").AssertOK()
+
+	// A browser-style client carries the session and CSRF token across
+	// requests, like a user filling in forms:
 	//
-	//	tc := http.NewTestCase(t, kernel)
-	//	tc.Get("/users").AssertOK().AssertJsonCount("data", 3)
+	//	browser := app.Browser()
+	//	browser.Get("/login").AssertOK()
 }

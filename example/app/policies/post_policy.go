@@ -9,7 +9,7 @@ import (
 // PostPolicy decides who may act on a post. Each method is an ability:
 // Update answers "update", ViewAny answers "view-any".
 //
-//	auth.RegisterPolicy[models.Post](gate, &policies.PostPolicy{})
+//	WithPolicies(auth.PolicyFor[models.Post](&policies.PostPolicy{}))
 type PostPolicy struct{}
 
 // ViewAny lets anyone browse the index.

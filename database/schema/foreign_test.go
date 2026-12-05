@@ -14,10 +14,13 @@ func TestForeignKeyCompilation(t *testing.T) {
 	bp.String("title", 255)
 	bp.Foreign("user_id").References("id").On("users").CascadeOnDelete()
 
-	for _, grammar := range []Grammar{&SQLiteGrammar{}, &PostgresGrammar{}} {
+	for grammar, references := range map[Grammar]string{
+		&SQLiteGrammar{}:   "REFERENCES `users` (`id`)",
+		&PostgresGrammar{}: `REFERENCES "users" ("id")`,
+	} {
 		sql := grammar.CompileCreate(bp)
 		assert.Contains(t, sql, "FOREIGN KEY")
-		assert.Contains(t, sql, `REFERENCES "users" ("id")`)
+		assert.Contains(t, sql, references)
 		assert.Contains(t, sql, "ON DELETE CASCADE")
 	}
 }
@@ -29,7 +32,7 @@ func TestForeignKeyTableInference(t *testing.T) {
 	bp.Foreign("blog_post_id").NullOnDelete()
 
 	sql := (&SQLiteGrammar{}).CompileCreate(bp)
-	assert.Contains(t, sql, `REFERENCES "blog_posts" ("id")`)
+	assert.Contains(t, sql, "REFERENCES `blog_posts` (`id`)")
 	assert.Contains(t, sql, "ON DELETE SET NULL")
 }
 

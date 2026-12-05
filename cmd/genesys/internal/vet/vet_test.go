@@ -61,13 +61,14 @@ import (
 type User struct {
 	database.Model
 	Name  string ` + "`db:\"name\"`" + `
-	Posts      []*Post ` + "`rel:\"hasMany\"`" + `
+	Posts      []*Post ` + "`rel:\"hasMany,fk:author_id\"`" + `
 	PostsCount int64   ` + "`db:\"-\"`" + `
 }
 
 type Post struct {
 	database.Model
 	Title      string ` + "`db:\"title\"`" + `
+	AuthorID   int64  ` + "`db:\"author_id\"`" + `
 	Author     *User  ` + "`rel:\"belongsTo\"`" + `
 }
 

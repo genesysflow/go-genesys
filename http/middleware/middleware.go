@@ -53,7 +53,8 @@ func Recover(logger contracts.Logger) http.MiddlewareFunc {
 				}
 
 				ctx.Status(fiber.StatusInternalServerError).JSONResponse(fiber.Map{
-					"error": "Internal Server Error",
+					"error":   "Internal Server Error",
+					"message": "Internal Server Error",
 				})
 			}
 		}()
@@ -236,7 +237,8 @@ func Timeout(timeout time.Duration) http.MiddlewareFunc {
 		// context error, but only if the handler has not already responded.
 		if errors.Is(timedCtx.Err(), context.DeadlineExceeded) && err != nil {
 			return ctx.Status(fiber.StatusRequestTimeout).JSONResponse(fiber.Map{
-				"error": "Request Timeout",
+				"error":   "Request Timeout",
+				"message": "Request Timeout",
 			})
 		}
 
@@ -324,7 +326,8 @@ func RateLimiter(maxRequests int, window time.Duration) http.MiddlewareFunc {
 		if !store.allow(ctx.IP(), time.Now(), maxRequests, window) {
 			ctx.Header("Retry-After", strconv.Itoa(int(window.Seconds())))
 			return ctx.Status(fiber.StatusTooManyRequests).JSONResponse(fiber.Map{
-				"error": "Too Many Requests",
+				"error":   "Too Many Requests",
+				"message": "Too Many Requests",
 			})
 		}
 

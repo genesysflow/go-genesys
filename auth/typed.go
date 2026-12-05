@@ -12,6 +12,7 @@ import (
 	"github.com/genesysflow/go-genesys/contracts"
 	"github.com/genesysflow/go-genesys/errors"
 	"github.com/genesysflow/go-genesys/http"
+	"github.com/genesysflow/go-genesys/internal/registration"
 )
 
 // Typed, self-resolving authentication and authorization.
@@ -27,6 +28,26 @@ import (
 // Abilities are named by the policy method itself rather than by a
 // string, so a misspelt ability, or a policy method used against the
 // wrong model, does not compile.
+
+// The guards the AuthServiceProvider registers, by name - for
+// Options.Guard and the guard arguments:
+//
+//	auth.Authenticated(auth.Options{Guard: auth.GuardSanctum})
+const (
+	// GuardWeb is the session guard: a browser signed in with a cookie.
+	GuardWeb = "web"
+
+	// GuardAPI is the token guard over the user provider's own API token
+	// (auth.TokenUserProvider) - an api_token column, not personal access
+	// tokens.
+	GuardAPI = "api"
+
+	// GuardSanctum is the personal access token guard: the bearer tokens
+	// the *auth.TokenRepository issues (Create), stored in
+	// personal_access_tokens with their abilities. Registered when the
+	// application has a database.
+	GuardSanctum = "sanctum"
+)
 
 // Options configures the self-resolving authentication middleware.
 type Options struct {
@@ -45,6 +66,7 @@ type Options struct {
 func Authenticated(options ...Options) http.MiddlewareFunc {
 	opts := firstOptions(options)
 	guards := &resolved[http.MiddlewareFunc]{}
+	checkGuard("auth.Authenticated", opts.Guard)
 
 	return func(ctx *http.Context, next func() error) error {
 		guarded, err := guards.get(ctx.App(), func(app contracts.Application) (http.MiddlewareFunc, error) {
@@ -66,6 +88,7 @@ func Authenticated(options ...Options) http.MiddlewareFunc {
 func Guest(redirectTo string, guard ...string) http.MiddlewareFunc {
 	name := firstString(guard)
 	guards := &resolved[http.MiddlewareFunc]{}
+	checkGuard("auth.Guest", name)
 
 	return func(ctx *http.Context, next func() error) error {
 		guest, err := guards.get(ctx.App(), func(app contracts.Application) (http.MiddlewareFunc, error) {
@@ -89,6 +112,7 @@ func Guest(redirectTo string, guard ...string) http.MiddlewareFunc {
 func ResolveUsers(guard ...string) http.MiddlewareFunc {
 	name := firstString(guard)
 	resolvers := &resolved[http.MiddlewareFunc]{}
+	checkGuard("auth.ResolveUsers", name)
 
 	return func(ctx *http.Context, next func() error) error {
 		resolve, err := resolvers.get(ctx.App(), func(app contracts.Application) (http.MiddlewareFunc, error) {
@@ -143,6 +167,12 @@ func Authorize[P any, M any](ability func(P, Authenticatable, *M) bool, param st
 	name := mustAbility[P](ability)
 	by := firstString(column)
 	gates := &resolved[*Gate]{}
+	registration.Defer(func(app contracts.Application) error {
+		if _, err := policyGate[P, M](app, name); err != nil {
+			return fmt.Errorf("auth.Authorize: %w", err)
+		}
+		return nil
+	})
 
 	return func(ctx *http.Context, next func() error) error {
 		gate, err := gates.get(ctx.App(), func(app contracts.Application) (*Gate, error) {
@@ -175,8 +205,39 @@ func Authorize[P any, M any](ability func(P, Authenticatable, *M) bool, param st
 		if !allowsForType(gate, UserFrom(ctx), name, modelType[M](), model) {
 			return errors.Forbidden("This action is unauthorized.")
 		}
+		// The handler takes it from here rather than load it again.
+		ctx.Set(authorizedKey[M](param), model)
 		return next()
 	}
+}
+
+// authorizedKey is where Authorize leaves the model it loaded for param.
+func authorizedKey[M any](param string) string {
+	return "auth.authorized:" + modelTypeName[M]() + ":" + param
+}
+
+// AuthorizedModel returns the model auth.Authorize loaded from the route
+// parameter to check the policy, so the handler does not query for it a
+// second time:
+//
+//	r.Put("/posts/{post}", posts.Update, auth.Authorize((*policies.PostPolicy).Update, "post"))
+//
+//	func Update(ctx *http.Context) error {
+//	    post, err := auth.AuthorizedModel[models.Post](ctx, "post")
+//	    ...
+//	}
+//
+// On a route Authorize did not guard it loads the model as Authorize
+// would - by primary key, or by column when one is given - a missing
+// one being a 404.
+func AuthorizedModel[M any](ctx *http.Context, param string, column ...string) (*M, error) {
+	if model, ok := ctx.Get(authorizedKey[M](param)).(*M); ok && model != nil {
+		return model, nil
+	}
+	if by := firstString(column); by != "" {
+		return http.BindModelBy[M](ctx, param, by)
+	}
+	return http.BindModel[M](ctx, param)
 }
 
 // AuthorizeAny guards a route with an ability that has no model instance
@@ -187,6 +248,16 @@ func AuthorizeAny[P any](ability func(P, Authenticatable) bool) http.MiddlewareF
 	name := mustAbility[P](ability)
 	gates := &resolved[*Gate]{}
 	models := &resolved[reflect.Type]{}
+	registration.Defer(func(app contracts.Application) error {
+		gate, err := gateFor(app)
+		if err == nil {
+			_, err = modelForPolicy[P](gate, name)
+		}
+		if err != nil {
+			return fmt.Errorf("auth.AuthorizeAny: %w", err)
+		}
+		return nil
+	})
 
 	return func(ctx *http.Context, next func() error) error {
 		gate, err := gates.get(ctx.App(), gateFor)
@@ -367,6 +438,21 @@ func allowsForType(gate *Gate, user Authenticatable, ability string, model refle
 	}
 	allowed, _ := callPolicy(resolvedPolicy, user, ability, target)
 	return allowed
+}
+
+// checkGuard has the guard a middleware names checked against the
+// application once the route files have registered - when they register
+// through the route provider, as serve, route:list and the test helpers
+// all do - so a guard no provider registered stops the boot rather than
+// answering every request that reaches it with a 500. Built anywhere
+// else, the middleware finds out on its first request, as before.
+func checkGuard(middleware, name string) {
+	registration.Defer(func(app contracts.Application) error {
+		if _, err := guardFor(app, name); err != nil {
+			return fmt.Errorf("%s: %w", middleware, err)
+		}
+		return nil
+	})
 }
 
 // guardFor resolves a guard from the application's auth manager.

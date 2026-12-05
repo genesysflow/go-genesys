@@ -33,7 +33,7 @@ func ownerKeyValue[T any](parent *T, rel *relation) (any, error) {
 	if !ok {
 		return nil, fmt.Errorf("database: owner key %q is not a column of %s", rel.ownerKey, meta.table)
 	}
-	value := reflect.ValueOf(parent).Elem().FieldByIndex(field.index).Interface()
+	value := keyValue(reflect.ValueOf(parent).Elem().FieldByIndex(field.index).Interface())
 	if keyString(value) == "" || keyString(value) == "0" {
 		return nil, fmt.Errorf("database: cannot modify relations of an unsaved model (empty %s)", rel.ownerKey)
 	}

@@ -8,13 +8,13 @@ import (
 	"github.com/genesysflow/go-genesys/contracts"
 	"github.com/genesysflow/go-genesys/database"
 	"github.com/genesysflow/go-genesys/example/app/models"
-	"github.com/genesysflow/go-genesys/example/app/policies"
 	"github.com/genesysflow/go-genesys/view"
 )
 
-// BlogServiceProvider wires the blog itself: its authorization policies
-// and the polymorphic type registry. (Its jobs and event listeners are
-// listed in bootstrap/app.go, with WithJobs and WithEvents.)
+// BlogServiceProvider wires the blog itself: the editors' override of
+// its authorization policies, and the polymorphic type registry. (Its
+// policies, jobs and event listeners are listed in bootstrap/app.go, with
+// WithPolicies, WithJobs and WithEvents.)
 type BlogServiceProvider struct{}
 
 // Register makes the morph types resolvable. It is a lookup by name, so
@@ -28,9 +28,9 @@ func (p *BlogServiceProvider) Register(app contracts.Application) error {
 	return nil
 }
 
-// Boot registers the policies and the view helpers the
-// blog's pages need - all of which depend on services the framework
-// providers build, so none of them can be wired at Register time.
+// Boot registers the editors' override and the view helpers the blog's
+// pages need - both of which depend on services the framework providers
+// build, so neither can be wired at Register time.
 func (p *BlogServiceProvider) Boot(app contracts.Application) error {
 	// text/template cannot add two numbers, and the pagination links
 	// need the page either side of the current one. Registered here
@@ -44,10 +44,6 @@ func (p *BlogServiceProvider) Boot(app contracts.Application) error {
 	gate, err := container.Resolve[*auth.Gate](app)
 	if err != nil {
 		return fmt.Errorf("blog: no gate available: %w", err)
-	}
-
-	if err := auth.RegisterPolicy[models.Post](gate, &policies.PostPolicy{}); err != nil {
-		return err
 	}
 
 	// Editors may do anything: the before hook short-circuits every

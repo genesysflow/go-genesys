@@ -26,6 +26,10 @@ type Kernel struct {
 	logger     contracts.Logger
 	mwRegistry *middlewareRegistry
 	listen     fiber.ListenConfig
+
+	// actors are the test cases acting as a user on this kernel; empty
+	// outside tests. See TestCase.ActingAs.
+	actors testActors
 }
 
 // KernelConfig defines configuration for the HTTP kernel.
@@ -149,6 +153,11 @@ func NewKernel(app contracts.Application, config ...KernelConfig) *Kernel {
 
 	// Create router
 	kernel.router = NewRouter(app, fiberApp)
+
+	// First of all, so the session, every middleware and every guard see
+	// who a test case is acting as. Outside a test it costs one atomic
+	// load: nothing is registered, and the request is passed straight on.
+	fiberApp.Use(kernel.actors.handler)
 
 	// Before anything else, including the session: these decide what the
 	// request is, and everything downstream - the router, the session,
@@ -292,6 +301,7 @@ func createErrorHandler(app contracts.Application) fiber.ErrorHandler {
 		if c.Accepts("application/json") == "application/json" {
 			return c.Status(code).JSON(fiber.Map{
 				"error":   message,
+				"message": message,
 				"status":  code,
 				"success": false,
 			}, fiber.MIMEApplicationJSON)

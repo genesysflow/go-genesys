@@ -18,7 +18,7 @@ func TestCompileMoreWhereVariants(t *testing.T) {
 		ToSQL()
 
 	assert.Equal(t,
-		`SELECT * FROM "users" WHERE "age" BETWEEN ? AND ? AND "updated_at" > "created_at" AND "status" NOT IN (?, ?) OR "role" IN (?) AND "email" IS NOT NULL`,
+		"SELECT * FROM `users` WHERE `age` BETWEEN ? AND ? AND `updated_at` > `created_at` AND `status` NOT IN (?, ?) OR `role` IN (?) AND `email` IS NOT NULL",
 		sqlStr)
 	assert.Equal(t, []any{18, 65, "banned", "ghost", "admin"}, bindings)
 }
@@ -28,20 +28,20 @@ func TestCompileNilValueBecomesNullCheck(t *testing.T) {
 		Where("deleted_at", nil).
 		Where("merged_at", "!=", nil).
 		ToSQL()
-	assert.Equal(t, `SELECT * FROM "users" WHERE "deleted_at" IS NULL AND "merged_at" IS NOT NULL`, sqlStr)
+	assert.Equal(t, "SELECT * FROM `users` WHERE `deleted_at` IS NULL AND `merged_at` IS NOT NULL", sqlStr)
 	assert.Empty(t, bindings)
 }
 
 func TestEmptyWhereNotInMatchesEverything(t *testing.T) {
 	sqlStr, _ := query.New("sqlite", nil).Table("users").WhereNotIn("id").ToSQL()
-	assert.Equal(t, `SELECT * FROM "users" WHERE 1 = 1`, sqlStr)
+	assert.Equal(t, "SELECT * FROM `users` WHERE 1 = 1", sqlStr)
 }
 
 func TestWhereInAcceptsSlice(t *testing.T) {
 	sqlStr, bindings := query.New("sqlite", nil).Table("users").
 		WhereIn("id", []any{1, 2, 3}).
 		ToSQL()
-	assert.Equal(t, `SELECT * FROM "users" WHERE "id" IN (?, ?, ?)`, sqlStr)
+	assert.Equal(t, "SELECT * FROM `users` WHERE `id` IN (?, ?, ?)", sqlStr)
 	assert.Equal(t, []any{1, 2, 3}, bindings)
 }
 
@@ -54,7 +54,7 @@ func TestCompileSelectModifiers(t *testing.T) {
 		Take(5).
 		Skip(10).
 		ToSQL()
-	assert.Equal(t, `SELECT DISTINCT "id", "name" FROM "users" ORDER BY RANDOM() LIMIT 5 OFFSET 10`, sqlStr)
+	assert.Equal(t, "SELECT DISTINCT `id`, `name` FROM `users` ORDER BY RANDOM() LIMIT 5 OFFSET 10", sqlStr)
 }
 
 func TestLeftRightJoinAndHavingRaw(t *testing.T) {
@@ -83,10 +83,10 @@ func TestWhenConditionally(t *testing.T) {
 
 func TestLatestAndOldest(t *testing.T) {
 	sqlStr, _ := query.New("sqlite", nil).Table("users").Latest().ToSQL()
-	assert.Contains(t, sqlStr, `ORDER BY "created_at" DESC`)
+	assert.Contains(t, sqlStr, "ORDER BY `created_at` DESC")
 
 	sqlStr, _ = query.New("sqlite", nil).Table("users").Oldest("published_at").ToSQL()
-	assert.Contains(t, sqlStr, `ORDER BY "published_at" ASC`)
+	assert.Contains(t, sqlStr, "ORDER BY `published_at` ASC")
 }
 
 func TestIntegrationValueMinMaxSum(t *testing.T) {

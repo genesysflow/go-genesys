@@ -195,6 +195,8 @@ type ColumnDefinition struct {
 	IsIndex               bool
 	Unsigned              bool
 	ColumnComment         string
+	// Allowed are an Enum column's values.
+	Allowed []string
 }
 
 // IndexDefinition represents an index definition.
@@ -336,6 +338,34 @@ func (bp *Blueprint) Timestamp(name string) *ColumnDefinition {
 		Type: "timestamp",
 	}
 	bp.columns = append(bp.columns, col)
+	return &bp.columns[len(bp.columns)-1]
+}
+
+// Date adds a DATE column: a calendar day, no time of day.
+func (bp *Blueprint) Date(name string) *ColumnDefinition {
+	bp.columns = append(bp.columns, ColumnDefinition{Name: name, Type: "date"})
+	return &bp.columns[len(bp.columns)-1]
+}
+
+// JSON adds a column holding a JSON document: JSONB on PostgreSQL, JSON
+// on MySQL and TEXT on SQLite, which keeps JSON as text (its json_*
+// functions read it there).
+func (bp *Blueprint) JSON(name string) *ColumnDefinition {
+	bp.columns = append(bp.columns, ColumnDefinition{Name: name, Type: "json"})
+	return &bp.columns[len(bp.columns)-1]
+}
+
+// UUID adds a column holding a UUID: UUID on PostgreSQL, CHAR(36) on
+// MySQL and VARCHAR(36) on SQLite.
+func (bp *Blueprint) UUID(name string) *ColumnDefinition {
+	bp.columns = append(bp.columns, ColumnDefinition{Name: name, Type: "uuid"})
+	return &bp.columns[len(bp.columns)-1]
+}
+
+// Enum adds a string column restricted to the allowed values: ENUM on
+// MySQL, a VARCHAR with a CHECK constraint on PostgreSQL and SQLite.
+func (bp *Blueprint) Enum(name string, allowed ...string) *ColumnDefinition {
+	bp.columns = append(bp.columns, ColumnDefinition{Name: name, Type: "enum", Allowed: allowed})
 	return &bp.columns[len(bp.columns)-1]
 }
 
@@ -523,6 +553,28 @@ func (bp *Blueprint) AddDateTime(name string) *ColumnDefinition {
 	return bp.commands[len(bp.commands)-1].Column
 }
 
+// AddDate adds a DATE column to an existing table.
+func (bp *Blueprint) AddDate(name string) *ColumnDefinition {
+	return bp.AddColumn(name, "date")
+}
+
+// AddJSON adds a JSON column (see JSON) to an existing table.
+func (bp *Blueprint) AddJSON(name string) *ColumnDefinition {
+	return bp.AddColumn(name, "json")
+}
+
+// AddUUID adds a UUID column (see UUID) to an existing table.
+func (bp *Blueprint) AddUUID(name string) *ColumnDefinition {
+	return bp.AddColumn(name, "uuid")
+}
+
+// AddEnum adds an enum column (see Enum) to an existing table.
+func (bp *Blueprint) AddEnum(name string, allowed ...string) *ColumnDefinition {
+	col := bp.AddColumn(name, "enum")
+	col.Allowed = allowed
+	return col
+}
+
 // DropColumn drops one or more columns from an existing table.
 func (bp *Blueprint) DropColumn(columns ...string) {
 	bp.commands = append(bp.commands, AlterCommand{
@@ -653,6 +705,24 @@ func (c *ColumnDefinition) DateTime() *ColumnDefinition {
 
 func (c *ColumnDefinition) Timestamp() *ColumnDefinition {
 	c.Type = "timestamp"
+	return c
+}
+
+// Date makes the column a DATE (see Blueprint.Date).
+func (c *ColumnDefinition) Date() *ColumnDefinition {
+	c.Type = "date"
+	return c
+}
+
+// JSON makes the column a JSON document (see Blueprint.JSON).
+func (c *ColumnDefinition) JSON() *ColumnDefinition {
+	c.Type = "json"
+	return c
+}
+
+// UUID makes the column a UUID (see Blueprint.UUID).
+func (c *ColumnDefinition) UUID() *ColumnDefinition {
+	c.Type = "uuid"
 	return c
 }
 
@@ -792,15 +862,48 @@ func quoteString(value string) string {
 	return `'` + strings.ReplaceAll(value, `'`, `''`) + `'`
 }
 
+// enumValues renders an Enum column's allowed values as a list of SQL
+// string literals: 'a', 'b'.
+func enumValues(col ColumnDefinition) string {
+	return enumValuesQuoted(col, quoteString)
+}
+
+// mysqlEnumValues is enumValues for MySQL, whose default SQL mode reads a
+// backslash in a string literal as an escape: one is doubled, so a label
+// such as `a\tb` is stored as written, not with a tab.
+func mysqlEnumValues(col ColumnDefinition) string {
+	return enumValuesQuoted(col, func(v string) string {
+		return quoteString(strings.ReplaceAll(v, `\`, `\\`))
+	})
+}
+
+func enumValuesQuoted(col ColumnDefinition, quote func(string) string) string {
+	quoted := make([]string, len(col.Allowed))
+	for i, v := range col.Allowed {
+		quoted[i] = quote(v)
+	}
+	return strings.Join(quoted, ", ")
+}
+
+// enumCheck is the CHECK constraint that restricts an Enum column on
+// dialects without an ENUM type.
+func enumCheck(col ColumnDefinition, wrap func(string) string) string {
+	return fmt.Sprintf(" CHECK (%s IN (%s))", wrap(col.Name), enumValues(col))
+}
+
 // SQLiteGrammar compiles schema for SQLite.
 type SQLiteGrammar struct{}
 
+// WrapTable and WrapColumn quote with backticks rather than double
+// quotes: SQLite reads a double-quoted name that matches no column as a
+// string literal, so a misspelt column in an index or constraint would
+// not be caught; a backticked one always is.
 func (g *SQLiteGrammar) WrapTable(table string) string {
-	return quoteIdentifier(table)
+	return quoteBacktick(table)
 }
 
 func (g *SQLiteGrammar) WrapColumn(column string) string {
-	return quoteIdentifier(column)
+	return quoteBacktick(column)
 }
 
 func (g *SQLiteGrammar) CompileTableExists(table string) string {
@@ -857,6 +960,14 @@ func (g *SQLiteGrammar) compileColumn(col ColumnDefinition, opts columnOptions) 
 		def.WriteString("INTEGER") // SQLite uses INTEGER for all ints
 	case "integer":
 		def.WriteString("INTEGER")
+	case "json":
+		// TEXT affinity: a declared JSON type would get NUMERIC affinity,
+		// turning the document 123 into the integer 123.
+		def.WriteString("TEXT")
+	case "uuid":
+		def.WriteString("VARCHAR(36)")
+	case "enum":
+		def.WriteString("VARCHAR(255)")
 	default:
 		def.WriteString(strings.ToUpper(col.Type))
 	}
@@ -892,6 +1003,10 @@ func (g *SQLiteGrammar) compileColumn(col ColumnDefinition, opts columnOptions) 
 		default:
 			def.WriteString(fmt.Sprintf(" DEFAULT %v", v))
 		}
+	}
+
+	if col.Type == "enum" {
+		def.WriteString(enumCheck(col, g.WrapColumn))
 	}
 
 	return def.String()
@@ -1050,6 +1165,22 @@ func (g *PostgresGrammar) compileComment(table string, col ColumnDefinition) str
 		g.WrapTable(table), g.WrapColumn(col.Name), quoteString(col.ColumnComment))
 }
 
+// postgresType is the PostgreSQL type of the column kinds that need no
+// length or precision.
+func postgresType(col ColumnDefinition) string {
+	switch col.Type {
+	case "datetime":
+		return "TIMESTAMP"
+	case "json":
+		// JSONB rather than JSON: it can be compared, indexed and
+		// used with DISTINCT, and its operators are the ones people use.
+		return "JSONB"
+	case "enum":
+		return "VARCHAR(255)"
+	}
+	return strings.ToUpper(col.Type)
+}
+
 func (g *PostgresGrammar) compileColumn(col ColumnDefinition, opts columnOptions) string {
 	var def strings.Builder
 
@@ -1069,10 +1200,8 @@ func (g *PostgresGrammar) compileColumn(col ColumnDefinition, opts columnOptions
 			def.WriteString(fmt.Sprintf("VARCHAR(%d)", col.Length))
 		case "decimal":
 			def.WriteString(fmt.Sprintf("DECIMAL(%d,%d)", col.Precision, col.Scale))
-		case "datetime":
-			def.WriteString("TIMESTAMP")
 		default:
-			def.WriteString(strings.ToUpper(col.Type))
+			def.WriteString(postgresType(col))
 		}
 	}
 
@@ -1101,6 +1230,10 @@ func (g *PostgresGrammar) compileColumn(col ColumnDefinition, opts columnOptions
 		default:
 			def.WriteString(fmt.Sprintf(" DEFAULT %v", v))
 		}
+	}
+
+	if col.Type == "enum" {
+		def.WriteString(enumCheck(col, g.WrapColumn))
 	}
 
 	return def.String()
@@ -1175,6 +1308,23 @@ func (g *PostgresGrammar) CompileModifyColumn(table string, col ColumnDefinition
 	wrappedTable := g.WrapTable(table)
 	wrappedCol := g.WrapColumn(col.Name)
 
+	// An Enum's CHECK constraint carries PostgreSQL's default name for
+	// a column constraint; replacing it keeps a changed column limited to
+	// the new values.
+	var enumConstraint string
+	if col.Type == "enum" {
+		relation := table
+		if i := strings.LastIndexByte(relation, '.'); i >= 0 {
+			relation = relation[i+1:]
+		}
+		enumConstraint = relation + "_" + col.Name + "_check"
+		if len(enumConstraint) > 63 {
+			return nil, fmt.Errorf("schema: ModifyColumn(%q) on %q to an enum: PostgreSQL shortens the name of a CHECK constraint longer than 63 bytes, so the column's allowed values cannot be replaced; alter its constraint with raw SQL", col.Name, table)
+		}
+		statements = append(statements, fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT IF EXISTS %s",
+			wrappedTable, quoteIdentifier(enumConstraint)))
+	}
+
 	// Change column type (only if a new type is provided)
 	if col.Type != "" {
 		var colType string
@@ -1183,10 +1333,8 @@ func (g *PostgresGrammar) CompileModifyColumn(table string, col ColumnDefinition
 			colType = fmt.Sprintf("VARCHAR(%d)", col.Length)
 		case "decimal":
 			colType = fmt.Sprintf("DECIMAL(%d,%d)", col.Precision, col.Scale)
-		case "datetime":
-			colType = "TIMESTAMP"
 		default:
-			colType = strings.ToUpper(col.Type)
+			colType = postgresType(col)
 		}
 		statements = append(statements, fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s TYPE %s",
 			wrappedTable, wrappedCol, colType))
@@ -1222,6 +1370,11 @@ func (g *PostgresGrammar) CompileModifyColumn(table string, col ColumnDefinition
 			statements = append(statements, fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s",
 				wrappedTable, wrappedCol, defaultVal))
 		}
+	}
+
+	if enumConstraint != "" {
+		statements = append(statements, fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s%s",
+			wrappedTable, quoteIdentifier(enumConstraint), enumCheck(col, g.WrapColumn)))
 	}
 
 	if len(statements) == 0 {
@@ -1340,6 +1493,10 @@ func (g *MySQLGrammar) compileColumn(col ColumnDefinition, opts columnOptions) s
 		def.WriteString("TINYINT(1)")
 	case "datetime":
 		def.WriteString("DATETIME")
+	case "uuid":
+		def.WriteString("CHAR(36)")
+	case "enum":
+		def.WriteString("ENUM(" + mysqlEnumValues(col) + ")")
 	default:
 		def.WriteString(strings.ToUpper(col.Type))
 	}

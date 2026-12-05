@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"github.com/genesysflow/go-genesys/container"
 	"github.com/genesysflow/go-genesys/contracts"
 	"github.com/genesysflow/go-genesys/env"
 	"github.com/genesysflow/go-genesys/errors"
@@ -38,6 +39,13 @@ func (p *AppServiceProvider) Boot(app contracts.Application) error {
 	// Configuration is loaded by now; expose it through the facade.
 	if cfg := app.GetConfig(); cfg != nil {
 		facadeconfig.SetInstance(cfg)
+	}
+	// The handler was made with the logger the application had when this
+	// provider registered - before the log provider, which registers
+	// after it, made the configured one the application's. Report to
+	// that one, so LOG_LEVEL and LOG_CHANNEL apply to reported errors.
+	if handler, err := container.Resolve[*errors.Handler](app); err == nil && handler != nil {
+		handler.SetLogger(app.GetLogger())
 	}
 	return nil
 }

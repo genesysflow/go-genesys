@@ -2,7 +2,11 @@ package filesystem
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -136,4 +140,62 @@ func (m *Manager) TemporaryURL(ctx context.Context, disk, path string, ttl time.
 		return "", fmt.Errorf("filesystem: disk %q does not support temporary URLs", disk)
 	}
 	return provider.TemporaryURL(ctx, path, ttl)
+}
+
+// filesystemDrivers are the drivers a disk may name without Extend.
+var filesystemDrivers = []string{"local", "s3"}
+
+// CheckConfig reports what config/filesystem.yaml names that does not
+// exist: a disk without a driver or with one that is neither local, s3
+// nor a driver added with Extend, and a default disk that is not
+// configured. Every problem is reported, not only the first. With no
+// filesystem configuration at all there is nothing to check.
+//
+// Nothing is built: a disk whose driver is right but whose bucket is
+// unreachable still fails on first use.
+func (m *Manager) CheckConfig() error {
+	disks := map[string]any{}
+	switch raw := m.config.Get("filesystem.disks").(type) {
+	case nil:
+	case map[string]any:
+		disks = raw
+	default:
+		return fmt.Errorf("filesystem: filesystem.disks must be a section of named disks, got %T", raw)
+	}
+	def := m.getDefaultDriver()
+	if len(disks) == 0 && def == "" {
+		return nil
+	}
+
+	names := make([]string, 0, len(disks))
+	for name := range disks {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	m.mu.RLock()
+	known := slices.Clone(filesystemDrivers)
+	for driver := range m.drivers {
+		if !slices.Contains(known, driver) {
+			known = append(known, driver)
+		}
+	}
+	m.mu.RUnlock()
+	sort.Strings(known)
+
+	var problems []error
+	for _, name := range names {
+		driver, _ := m.getConfig(name)["driver"].(string)
+		switch {
+		case driver == "":
+			problems = append(problems, fmt.Errorf("filesystem: disk %q has no driver: (one of %s)", name, strings.Join(known, ", ")))
+		case !slices.Contains(known, driver):
+			problems = append(problems, fmt.Errorf("filesystem: disk %q has unknown driver %q (one of %s)", name, driver, strings.Join(known, ", ")))
+		}
+	}
+	if _, ok := disks[def]; !ok {
+		problems = append(problems, fmt.Errorf("filesystem: filesystem.default names disk %q, which is not configured (disks: %s)",
+			def, strings.Join(names, ", ")))
+	}
+	return errors.Join(problems...)
 }

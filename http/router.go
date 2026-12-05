@@ -363,14 +363,27 @@ type Route struct {
 // Name sets the route name. Inside a group started with Router.Name, the
 // group's prefix is prepended: "show" under Name("posts.") is
 // "posts.show".
+//
+// A name another route already has panics: the URL it generates would
+// depend on which route was named last, and a link meant for one route
+// would lead to the other - or fail for want of its parameters. Inside a
+// route file the panic stops the boot, as `serve` and `route:list`
+// report it. Renaming a route frees its old name.
 func (r *Route) Name(name string) *Route {
 	if r.router != nil {
 		name = r.router.namePrefix + name
 	}
-	r.name = name
 	if r.router != nil {
+		if existing := r.router.namedRoutes[name]; existing != nil && existing != r {
+			panic(fmt.Errorf("http: route name %q is already %s %s's; %s %s cannot have it too",
+				name, existing.method, existing.path, r.method, r.path))
+		}
+		if r.name != "" && r.router.namedRoutes[r.name] == r {
+			delete(r.router.namedRoutes, r.name)
+		}
 		r.router.namedRoutes[name] = r
 	}
+	r.name = name
 	return r
 }
 
@@ -403,26 +416,68 @@ func (r *Route) GetHandler() HandlerFunc {
 	return r.handler
 }
 
-// Resource creates RESTful routes for a resource.
+// Resource creates RESTful routes for a resource, with the model's
+// parameter named :id - /posts/:id. ResourceParam names it after the
+// model instead, which is what BindModel and auth.Authorize read.
 func (r *Router) Resource(name string, controller ResourceController) {
-	r.GET("/"+name, controller.Index).Name(name + ".index")
-	r.GET("/"+name+"/create", controller.Create).Name(name + ".create")
-	r.POST("/"+name, controller.Store).Name(name + ".store")
-	r.GET("/"+name+"/:id", controller.Show).Name(name + ".show")
-	r.GET("/"+name+"/:id/edit", controller.Edit).Name(name + ".edit")
-	r.PUT("/"+name+"/:id", controller.Update).Name(name + ".update")
-	r.PATCH("/"+name+"/:id", controller.Update).Name(name + ".update.patch")
-	r.DELETE("/"+name+"/:id", controller.Destroy).Name(name + ".destroy")
+	r.resource(name, ":id", controller, true)
 }
 
-// APIResource creates API RESTful routes (without create/edit).
+// APIResource creates API RESTful routes (without create/edit), with the
+// model's parameter named :id. See APIResourceParam.
 func (r *Router) APIResource(name string, controller APIResourceController) {
-	r.GET("/"+name, controller.Index).Name(name + ".index")
-	r.POST("/"+name, controller.Store).Name(name + ".store")
-	r.GET("/"+name+"/:id", controller.Show).Name(name + ".show")
-	r.PUT("/"+name+"/:id", controller.Update).Name(name + ".update")
-	r.PATCH("/"+name+"/:id", controller.Update).Name(name + ".update.patch")
-	r.DELETE("/"+name+"/:id", controller.Destroy).Name(name + ".destroy")
+	r.resource(name, ":id", controller, false)
+}
+
+// ResourceParam creates the routes Resource does, with the model's
+// parameter named param - Laravel's {project} - rather than :id, so the
+// controller binds the model the way a hand-written route does:
+//
+//	r.ResourceParam("projects", "project", &controllers.ProjectController{})
+//	// GET /projects/{project} projects.show, and the rest
+//
+//	project, err := http.BindModel[models.Project](ctx, "project")
+//
+// A param that is not a plain name - letters, digits and _ - panics, which
+// fails the route file at boot.
+func (r *Router) ResourceParam(name, param string, controller ResourceController) {
+	r.resource(name, resourceParam(param), controller, true)
+}
+
+// APIResourceParam creates the routes APIResource does - index, store,
+// show, update and destroy - with the model's parameter named param:
+//
+//	r.APIResourceParam("projects", "project", &controllers.ProjectController{})
+func (r *Router) APIResourceParam(name, param string, controller APIResourceController) {
+	r.resource(name, resourceParam(param), controller, false)
+}
+
+// resourceParam is param as a path segment, refusing anything a route
+// parameter cannot be called.
+func resourceParam(param string) string {
+	if param == "" || strings.IndexFunc(param, func(c rune) bool { return !isParamNameChar(byte(c)) || c > 127 }) >= 0 {
+		panic(fmt.Sprintf("http: resource parameter %q is not a parameter name: use letters, digits and _", param))
+	}
+	return "{" + param + "}"
+}
+
+// resource registers a resource's routes; pages adds the create and edit
+// forms.
+func (r *Router) resource(name, param string, controller APIResourceController, pages bool) {
+	base := "/" + name
+	member := base + "/" + param
+	r.GET(base, controller.Index).Name(name + ".index")
+	if pages {
+		r.GET(base+"/create", controller.(ResourceController).Create).Name(name + ".create")
+	}
+	r.POST(base, controller.Store).Name(name + ".store")
+	r.GET(member, controller.Show).Name(name + ".show")
+	if pages {
+		r.GET(member+"/edit", controller.(ResourceController).Edit).Name(name + ".edit")
+	}
+	r.PUT(member, controller.Update).Name(name + ".update")
+	r.PATCH(member, controller.Update).Name(name + ".update.patch")
+	r.DELETE(member, controller.Destroy).Name(name + ".destroy")
 }
 
 // ResourceController defines the interface for resourceful controllers.

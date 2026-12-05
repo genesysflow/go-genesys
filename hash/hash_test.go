@@ -2,6 +2,7 @@ package hash
 
 import (
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -120,4 +121,33 @@ func TestSetDefaultCost(t *testing.T) {
 
 	SetDefaultCost(bcrypt.MaxCost + 1)
 	assert.True(t, NeedsRehash(hashed), "an out-of-range cost should restore the default")
+}
+
+// SetDefaultCost may run while other goroutines hash - apptest lowers it
+// once per test binary, under tests that may already be hashing. The race
+// detector fails this test if it is not safe.
+func TestSetDefaultCostIsSafeWhileHashing(t *testing.T) {
+	t.Cleanup(func() { SetDefaultCost(DefaultCost) })
+	SetDefaultCost(bcrypt.MinCost)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			SetDefaultCost(bcrypt.MinCost)
+		}()
+		go func() {
+			defer wg.Done()
+			hashed, err := Make("secret")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if err := Check("secret", hashed); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
 }

@@ -46,19 +46,50 @@ url := router.URL("users.show", map[string]any{"id": 42}) // /users/42
 route.URL("users.show", map[string]any{"id": 42})
 ```
 
-`URL` returns `""` for a name it does not know. `URLFor` says why
-instead - the route is not defined, or which required parameters are
-missing - and is what `ctx.RedirectToRoute` and the template helper use:
+`URL` returns `""` for a name it does not know, and leaves a missing
+parameter in the path as `:id`. `URLFor` says why instead - the route is
+not defined, or which required parameters are missing - and is what
+`ctx.RedirectToRoute` and the template helper use. It is on the router,
+the facade, and a handler's context:
 
 ```go
 url, err := router.URLFor("posts.show", map[string]any{"post": post.Slug})
+url, err := route.URLFor("posts.show", map[string]any{"post": post.Slug})
+url, err := ctx.URLFor("posts.show", map[string]any{"post": post.Slug})
 ```
+
+Prefer `URLFor`. `URL` keeps its behaviour for compatibility: making it
+panic would turn a typo in a link into a crashed queue worker, and a
+logged warning is still a broken link.
+
+A name belongs to one route. Giving a second route a name another one
+already has panics, and in a route file that stops `serve` and
+`route:list` - otherwise every link to the name would go to whichever
+route was named last:
+
+```
+routes: http: route name "projects.update" is already PUT /projects/:project's; DELETE /tasks/:task cannot have it too
+```
+
+Every group shares the one set of names - prefixed groups, domain groups
+and the API routes alike - so the full name, with the group's `Name`
+prefix, is what has to be unique.
 
 ### Route names in templates
 
 `{{route "posts.show" (dict "post" .post.Slug)}}` fails the render when
 the name is unknown or a parameter is missing, rather than writing an
-empty `href`. Applications built with `genesys.Configure` go further:
+empty `href` - and so does rendering it with no router bound at all.
+`serve`, `route:list` and `testutil/apptest` bind one. With
+`genesys.Configure`, so do the application's own commands
+(`WithCommands`, `WithCobra`) and the framework's commands that run its
+code - `queue:work`, `schedule:run`, `schedule:work`, `schedule:test` and
+`db:seed` - just before they run, so a queued mail's links resolve in the
+worker; commands that run none of it, such as `key:generate`, `migrate`
+and the generators, never run the route files. An application wired
+without `genesys.Configure` calls `providers.HTTPKernel(app)` itself once
+the application has booted (not from a provider's `Boot` or a `Booted`
+callback). Applications built with `genesys.Configure` go further:
 once the routes are registered, every literal name a template passes to
 `route` is checked against them, and the application refuses to start
 if any is missing:
@@ -98,7 +129,40 @@ router.Group("/admin", func(r *http.Router) {
 }, adminMiddleware)
 ```
 
-## Middleware groups and aliases
+## Middleware
+
+Middleware is a Go value, and a route file applies it by referring to it.
+Define it once, in a package of its own, and the compiler checks every
+use - a misspelt name is a build error, not a route that turns out to be
+unguarded:
+
+```go
+// app/http/middleware/admin.go
+var AdminOnly http.MiddlewareFunc = func(ctx *http.Context, next func() error) error {
+    if user, ok := http.UserAs[models.User](ctx); !ok || !user.IsAdmin() {
+        return errors.Forbidden()
+    }
+    return next()
+}
+
+// routes/web.go
+router.Middleware(auth.Authenticated(), middleware.AdminOnly).Group(func(r *http.Router) {
+    r.Get("/admin", Dashboard)
+})
+```
+
+This is the way to share middleware in an application built with
+`genesys.Configure`: route files are handed the `*http.Router`, not the
+kernel. Global middleware and the web and api groups are set in
+`WithMiddleware`.
+
+### Aliases
+
+The kernel can also name middleware, Laravel style. Names are strings, so
+a misspelt one is found only when the routes register - which stops
+`serve`, `route:list` and `testutil/apptest` with the error, not the first
+request. The kernel is bound in the container before the routes run, so a
+route file reaches it with `container.MustResolve[*http.Kernel](router.App())`:
 
 ```go
 kernel.DefineMiddlewareGroup("web", sessionMiddleware, csrfMiddleware)
@@ -195,6 +259,33 @@ login page, so `Intended` is what a login handler returns. Writing
 ```go
 router.Resource("photos", photoController)      // index/create/store/show/edit/update/destroy
 router.APIResource("videos", videoController)   // no create/edit
+```
+
+These name the model's parameter `:id` - `/photos/:id`. `ResourceParam`
+and `APIResourceParam` name it after the model instead, as a
+hand-written route would, so the controller binds it by that name -
+what `make:controller -r` generates a controller for:
+
+```go
+router.ResourceParam("photos", "photo", photoController)   // /photos/{photo}, /photos/{photo}/edit, ...
+router.APIResourceParam("videos", "video", videoController)
+
+photo, err := http.BindModel[models.Photo](ctx, "photo")
+```
+
+Either way the routes are named `photos.index`, `photos.create`,
+`photos.store`, `photos.show`, `photos.edit`, `photos.update` (PUT, and
+`photos.update.patch` for PATCH) and `photos.destroy`.
+
+The API routes are mounted under `/api` but keep their names as
+declared, so a web `Resource("photos", ...)` and an API
+`APIResource("photos", ...)` both claim `photos.index` and stop the boot.
+Give one of them a name prefix:
+
+```go
+r.Name("api.").Group(func(r *http.Router) {
+    r.APIResourceParam("photos", "photo", api.Photos) // api.photos.index, ...
+})
 ```
 
 ## Subdomain Routing

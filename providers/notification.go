@@ -14,10 +14,11 @@ import (
 // registered mailer and (when available) the default database
 // connection for the database channel.
 //
-// The database channel expects a notifications table:
+// The database channel expects a notifications table, which a migration
+// creates with notifications.CreateNotificationsTable(builder):
 //
-//	id INTEGER PRIMARY KEY, notifiable_id TEXT, name TEXT,
-//	data TEXT, read_at TIMESTAMP NULL, created_at TIMESTAMP
+//	id BIGINT PRIMARY KEY, notifiable_type VARCHAR NULL, notifiable_id VARCHAR,
+//	name VARCHAR, data TEXT, read_at TIMESTAMP NULL, created_at TIMESTAMP
 type NotificationServiceProvider struct {
 	BaseProvider
 
