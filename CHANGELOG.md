@@ -5,6 +5,8 @@ All notable changes to Go-Genesys are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-07
+
 We built three applications on the framework: a server-rendered task tracker, a token-authenticated JSON API and a background-heavy uptime monitor. This release fixes what got in their way. Most of it is mistakes that went unnoticed until a request hit them, and that now stop the build, the boot or `genesys vet`.
 
 ### Upgrading
